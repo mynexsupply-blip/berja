@@ -36,6 +36,14 @@ HEADERS = {
     'currency': {'currency','валюта'},
 }
 
+HEADERS["name"].update({"item","material description","part description","product description","наименование материала","tovar nomi","mahsulot tavsifi","零件名称","物料描述"})
+HEADERS["brand"].update({"make","manufacturer name","изготовитель","brend","品牌","制造商"})
+HEADERS["model"].update({"equipment model","machine model","модель техники","модель оборудования","texnika modeli","型号","设备型号"})
+HEADERS["identifier"].update({"part #","p/n","pn","oem part number","manufacturer part number","номер запчасти oem","номер по каталогу производителя","ehtiyot qism raqami","零件号","物料编码"})
+HEADERS["description"].update({"technical specification","technical specifications","specifications","параметры","техническое описание","texnik xususiyatlar","规格","技术参数"})
+HEADERS["price"].update({"unit price","цена за единицу","birlik narxi","单价"})
+HEADERS["currency"].update({"currency code","код валюты","valyuta","币种"})
+
 def header_key(value):
     return re.sub(r'\s+',' ',cell(value).casefold().replace('_',' ')).strip()
 
@@ -62,6 +70,7 @@ def tabular(rows, sheet):
     header_index=-best[1] if best else -1
     mapping=best[2] if best else {}
     header=[cell(v) for v in prefix[header_index]] if best else []
+    technical=re.compile(r'^(?:diameter|length|width|height|weight|pressure|power|flow|capacity|диаметр|длина|ширина|высота|масса|вес|давление|мощность|расход|производительность)(?:\b|$)|^(?:直径|长度|重量|压力|功率)',re.I)
     for index,values in enumerate(chain(prefix,iterator),1):
         if index>MAX_ROWS+1:
             raise ImportProblem('Больше 10 000 строк. Разделите каталог.')
@@ -72,6 +81,10 @@ def tabular(rows, sheet):
         if best and index>header_index+1 and row_mapping(values)==mapping: continue
         raw={f'{i+1}. {header[i] if i<len(header) else "Столбец"}':v for i,v in enumerate(values) if v}
         payload={k:values[i] for k,i in mapping.items() if i<len(values) and values[i]} if index>header_index+1 else {}
+        if payload:
+            specs=[f"{header[i]}: {v}" for i,v in enumerate(values) if v and i<len(header) and i not in mapping.values() and technical.match(header[i])]
+            if specs:
+                payload["description"]="; ".join(([payload["description"]] if payload.get("description") else [])+specs)[:MAX_CELL]
         yield Draft(f'{sheet}, строка {index}',raw,payload)
 
 def check_zip(data):
