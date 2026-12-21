@@ -7,6 +7,9 @@ x-app: &app
     PGDATABASE: berja
     PGUSER: berja
     PGPASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+    GEMINI_PUBLIC_WEB_ENABLED: ${GEMINI_PUBLIC_WEB_ENABLED:-0}
+    GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
     ADMIN_USER: ${ADMIN_USER:-admin}
     ADMIN_PASSWORD: ${ADMIN_PASSWORD:?run scripts/init-env.py}
   read_only: true
@@ -40,6 +43,8 @@ services:
     command: ["python", "-m", "berja.migrate"]
   web:
     <<: *app
+    volumes:
+      - ai_settings:/var/lib/berja-settings
     ports:
       - "127.0.0.1:${BERJA_PORT:-8080}:8000"
     depends_on:
@@ -55,6 +60,8 @@ services:
       retries: 3
   worker:
     <<: *app
+    volumes:
+      - ai_settings:/var/lib/berja-settings:ro
     command: ["python", "-m", "berja.worker"]
     environment:
       PGHOST: db
@@ -74,3 +81,4 @@ services:
     restart: unless-stopped
 volumes:
   pgdata:
+  ai_settings:

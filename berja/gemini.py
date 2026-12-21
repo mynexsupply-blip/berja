@@ -3,15 +3,18 @@ import json
 import os
 import re
 import urllib.request
+from berja.ai_settings import load
 from berja.importers import Draft, ImportProblem
 
 def enabled():
-    return os.getenv("GEMINI_PUBLIC_WEB_ENABLED","0")=="1" and bool(os.getenv("GEMINI_API_KEY"))
+    config=load()
+    return config["enabled"] and bool(config["key"])
 
 def enrich(draft):
-    if not enabled() or draft.payload or not draft.raw.get("text"):
+    config=load()
+    if not config["enabled"] or not config["key"] or draft.payload or not draft.raw.get("text"):
         return [draft]
-    model=os.getenv("GEMINI_MODEL","gemini-2.5-flash")
+    model=config["model"]
     if not re.fullmatch(r"gemini-[a-zA-Z0-9.-]+",model):
         raise ImportProblem("Некорректная модель Gemini.")
     evidence=draft.raw["text"]
@@ -21,7 +24,7 @@ def enrich(draft):
             "No inferred compatibility, prices, synonyms or translations. Empty array if none.\nEVIDENCE:\n"+evidence)
     body={"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"responseMimeType":"application/json","maxOutputTokens":4096}}
     req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",
-        data=json.dumps(body).encode(),headers={"Content-Type":"application/json","x-goog-api-key":os.environ["GEMINI_API_KEY"]})
+        data=json.dumps(body).encode(),headers={"Content-Type":"application/json","x-goog-api-key":config["key"]})
     try:
         with urllib.request.urlopen(req,timeout=25) as response:
             raw=response.read(262145)

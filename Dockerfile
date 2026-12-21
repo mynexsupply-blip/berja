@@ -5,6 +5,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && groupadd -r berja && useradd -r -g berja -u 10001 berja
 COPY berja ./berja
 COPY migrations ./migrations
+RUN mkdir -p /var/lib/berja-settings && chown berja:berja /var/lib/berja-settings && chmod 700 /var/lib/berja-settings
 USER berja
 EXPOSE 8000
 CMD ["uvicorn","berja.main:app","--host","0.0.0.0","--port","8000","--no-access-log"]
