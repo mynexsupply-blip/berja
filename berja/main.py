@@ -169,6 +169,46 @@ def dictionary_preview(data:TenderPreview):
     with db() as conn: hits=match(data.text,vocabulary(conn))
     return {"hits":hits[:100],"score":max((h["weight"] for h in hits),default=0)}
 
+@app.get('/api/tender-sources')
+def tender_sources():
+    with db() as conn:
+        return conn.execute("""SELECT s.*, (SELECT count(*) FROM tenders t WHERE t.source_id=s.id) AS tender_count
+            FROM tender_sources s ORDER BY region,name""").fetchall()
+
+class TenderInput(BaseModel):
+    source_id:int=Field(gt=0)
+    external_id:str=Field(min_length=1,max_length=250)
+    title:str=Field(min_length=1,max_length=1000)
+    description:str=Field(default='',max_length=20000)
+    url:str=Field(min_length=1,max_length=2000)
+    buyer:str=Field(default='',max_length=500)
+
+@app.post('/api/tenders')
+def tender_upsert(data:TenderInput,request:Request):
+    public_url(data.url)
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM tender_sources WHERE id=%s",(data.source_id,)).fetchone():
+            raise HTTPException(404,'Площадка не найдена.')
+        row=conn.execute("""INSERT INTO tenders(source_id,external_id,title,description,url,buyer)
+            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(source_id,external_id) DO UPDATE SET
+            title=excluded.title,description=excluded.description,url=excluded.url,buyer=excluded.buyer,updated_at=now()
+            RETURNING id""",(data.source_id,data.external_id,data.title,data.description,data.url,data.buyer)).fetchone()
+        audit(conn,request.state.actor,'upsert','tenders',row['id'],{})
+        return row
+
+@app.get('/api/tenders')
+def tender_list(offset:int=Query(0,ge=0)):
+    from berja.search_dictionary import vocabulary,match
+    with db() as conn:
+        rows=conn.execute("""SELECT t.*,s.name AS source FROM tenders t JOIN tender_sources s ON s.id=t.source_id
+            ORDER BY t.updated_at DESC,t.id DESC LIMIT 100 OFFSET %s""",(offset,)).fetchall()
+        terms=vocabulary(conn)
+    for row in rows:
+        hits=match(row['title']+' '+row['description'],terms)
+        row['score']=max((h['weight'] for h in hits),default=0)
+        row['hits']=hits[:10]
+    return rows
+
 @app.get('/api/summary')
 def summary():
     with db() as conn:
