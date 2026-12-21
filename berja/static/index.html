@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BERJA — управление ассортиментом</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<aside id="side">
+  <a class="logo" href="#overview"><span class="logo-mark">B</span><span>BERJA<small>Панель управления</small></span></a>
+  <nav id="nav" aria-label="Разделы"></nav>
+  <div class="sidefoot"><span class="dot"></span> Каталог · v0.1</div>
+</aside>
+<main>
+  <header class="top"><button id="menu" aria-label="Меню">☰</button><span>Рабочее пространство</span><span class="spacer"></span><span class="avatar">A</span><span>Администратор</span></header>
+  <div class="workspace" id="workspace" aria-live="polite"></div>
+</main>
+<dialog id="dialog"><form id="editor"><header><h2 id="dialogTitle"></h2><button id="close" type="button" aria-label="Закрыть">×</button></header><div id="fields"></div><p id="formError" role="alert"></p><footer><button type="button" id="cancel">Отмена</button><button class="primary" type="submit" id="submit">Сохранить</button></footer></form></dialog>
+<div id="toast" role="status"></div>
+</body></html>

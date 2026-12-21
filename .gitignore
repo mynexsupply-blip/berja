@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+secrets/
+data/
+backups/
+*.dump
+*.sql.gz
+*.xlsx
+*.xls
+*.csv
+*.pdf
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/

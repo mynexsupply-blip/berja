@@ -1,0 +1,264 @@
+import base64
+import hashlib
+import hmac
+import os
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form, Query
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from pydantic import BaseModel, Field, ValidationError
+from psycopg import errors
+
+from berja.db import db,jsonb
+from berja.catalog import TABLES,write,audit,Product
+from berja.importers import MAX_BYTES,normalize_identifier,ImportProblem
+from berja.webimport import public_url
+
+STATIC=Path(__file__).parent/'static'
+app=FastAPI(title='BERJA',docs_url=None,redoc_url=None,openapi_url=None)
+
+@app.middleware('http')
+async def protect(request: Request,call_next):
+    if request.url.path!='/healthz':
+        user=os.getenv('ADMIN_USER','admin')
+        password=os.getenv('ADMIN_PASSWORD','')
+        if len(password)<24:
+            return PlainTextResponse('Настройте ADMIN_PASSWORD (минимум 24 символа).',503)
+        try:
+            scheme,token=request.headers.get('authorization','').split(' ',1)
+            credentials=base64.b64decode(token,validate=True).decode('utf-8')
+            ok=scheme.lower()=='basic' and hmac.compare_digest(credentials.encode(),(user+':'+password).encode())
+        except (ValueError,UnicodeError):
+            ok=False
+        if not ok:
+            return PlainTextResponse('Вход в BERJA',401,headers={'WWW-Authenticate':'Basic realm="BERJA", charset="UTF-8"'})
+        request.state.actor=user
+        if request.method not in ('GET','HEAD','OPTIONS'):
+            if request.headers.get('x-berja-request')!='1':
+                return PlainTextResponse('Запрос отклонён.',403)
+            try: size=int(request.headers.get('content-length','-1'))
+            except ValueError: size=-1
+            if not 0<=size<=MAX_BYTES+65536:
+                return PlainTextResponse('Слишком большой запрос или отсутствует Content-Length.',413)
+    response=await call_next(request)
+    response.headers['Cache-Control']='no-store'
+    response.headers['X-Content-Type-Options']='nosniff'
+    response.headers['X-Frame-Options']='DENY'
+    response.headers['Referrer-Policy']='no-referrer'
+    response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+    return response
+
+@app.exception_handler(errors.UniqueViolation)
+async def duplicate(request,exc):
+    return JSONResponse({'detail':'Такая запись уже существует.'},409)
+
+@app.exception_handler(errors.ForeignKeyViolation)
+async def reference(request,exc):
+    return JSONResponse({'detail':'Связанная запись не найдена или используется.'},409)
+
+@app.exception_handler(errors.CheckViolation)
+async def constraint(request,exc):
+    return JSONResponse({'detail':'Проверьте значения полей.'},422)
+
+@app.exception_handler(ValidationError)
+async def invalid(request,exc):
+    return JSONResponse({'detail':'Проверьте обязательные поля и формат данных.'},422)
+
+@app.exception_handler(ValueError)
+async def value_error(request,exc):
+    return JSONResponse({'detail':str(exc) if isinstance(exc,ImportProblem) else 'Проверьте введённые данные.'},422)
+
+@app.exception_handler(LookupError)
+async def not_found(request,exc):
+    return JSONResponse({'detail':'Запись не найдена.'},404)
+
+@app.get('/healthz')
+def health():
+    with db() as conn:
+        conn.execute('SELECT 1')
+    return {'status':'ok'}
+
+@app.get('/')
+def home(): return FileResponse(STATIC/'index.html')
+@app.get('/app.js')
+def script(): return FileResponse(STATIC/'app.js',media_type='application/javascript')
+@app.get('/style.css')
+def style(): return FileResponse(STATIC/'style.css',media_type='text/css')
+
+@app.get('/api/summary')
+def summary():
+    with db() as conn:
+        counts={t:conn.execute(f'SELECT count(*) AS n FROM {t}').fetchone()['n'] for t in (*TABLES,'catalog_sources')}
+        counts['pending']=conn.execute("SELECT count(*) AS n FROM import_candidates WHERE status='pending'").fetchone()['n']
+        counts['running']=conn.execute("SELECT count(*) AS n FROM import_jobs WHERE status IN ('queued','processing')").fetchone()['n']
+    return counts
+
+def check_table(table):
+    if table not in TABLES: raise HTTPException(404,'Нет такого справочника.')
+    return table
+
+@app.get('/api/catalog/{table}')
+def listing(table:str,q:str=Query('',max_length=200),offset:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=200)):
+    table=check_table(table)
+    column={'product_identifiers':'raw_value','supplier_offers':'supplier_sku'}.get(table,'name')
+    with db() as conn:
+        condition=f"WHERE {column} ILIKE %s"
+        pattern='%'+q.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
+        rows=conn.execute(f"SELECT * FROM {table} {condition} ORDER BY id DESC LIMIT %s OFFSET %s",(pattern,limit,offset)).fetchall()
+        total=conn.execute(f"SELECT count(*) AS n FROM {table} {condition}",(pattern,)).fetchone()['n']
+    return {'rows':rows,'total':total}
+
+@app.get('/api/catalog/{table}/{id}')
+def read_record(table:str,id:int):
+    table=check_table(table)
+    with db() as conn:
+        row=conn.execute(f'SELECT * FROM {table} WHERE id=%s',(id,)).fetchone()
+    if not row: raise HTTPException(404,'Запись не найдена.')
+    return row
+
+@app.post('/api/catalog/{table}',status_code=201)
+def create(table:str,data:dict,request:Request):
+    table=check_table(table)
+    with db() as conn:
+        return write(conn,table,data,request.state.actor)
+
+@app.put('/api/catalog/{table}/{id}')
+def update(table:str,id:int,data:dict,request:Request):
+    table=check_table(table)
+    with db() as conn:
+        return write(conn,table,data,request.state.actor,id=id)
+
+class Source(BaseModel):
+    supplier_id:int=Field(gt=0)
+    name:str=Field(min_length=1,max_length=250)
+    url:str=Field(max_length=2000)
+
+@app.get('/api/sources')
+def sources(offset:int=Query(0,ge=0)):
+    with db() as conn:
+        return conn.execute("""SELECT s.*,p.name AS supplier, j.status AS last_status,j.error AS last_error,j.id AS job_id
+           FROM catalog_sources s JOIN suppliers p ON p.id=s.supplier_id
+           LEFT JOIN LATERAL (SELECT * FROM import_jobs WHERE source_id=s.id ORDER BY id DESC LIMIT 1) j ON true
+           ORDER BY s.id DESC LIMIT 100 OFFSET %s""",(offset,)).fetchall()
+
+@app.post('/api/sources/website',status_code=201)
+def new_website(data:Source,request:Request):
+    public_url(data.url)
+    with db() as conn:
+        source=conn.execute("INSERT INTO catalog_sources(supplier_id,name,kind,url) VALUES(%s,%s,'website',%s) RETURNING *",(data.supplier_id,data.name.strip(),data.url)).fetchone()
+        audit(conn,request.state.actor,'create','catalog_sources',source['id'],{'kind':'website'})
+        return source
+
+@app.post('/api/sources/{id}/run')
+def queue_site(id:int,request:Request):
+    with db() as conn:
+        s=conn.execute("SELECT * FROM catalog_sources WHERE id=%s FOR UPDATE",(id,)).fetchone()
+        if not s or s['kind']!='website': raise HTTPException(404,'Источник сайта не найден.')
+        if conn.execute("SELECT 1 FROM import_jobs WHERE source_id=%s AND status IN ('queued','processing')",(id,)).fetchone():
+            raise HTTPException(409,'Источник уже в очереди.')
+        job=conn.execute("INSERT INTO import_jobs(source_id) VALUES(%s) RETURNING id",(id,)).fetchone()
+        audit(conn,request.state.actor,'queue','catalog_sources',id,{'job_id':job['id']})
+        return job
+
+@app.post('/api/import/upload',status_code=201)
+def upload(request:Request,supplier_id:int=Form(...,gt=0),name:str=Form(...,min_length=1,max_length=250),file:UploadFile=File(...),source_id:int|None=Form(None)):
+    filename=Path((file.filename or '').replace('\\','/')).name[:250]
+    kind=filename.rsplit('.',1)[-1].lower()
+    if kind not in ('xlsx','xls','csv','pdf'): raise HTTPException(422,'Поддерживаются XLSX, XLS, CSV, PDF.')
+    data=file.file.read(MAX_BYTES+1)
+    if not data or len(data)>MAX_BYTES: raise HTTPException(413,'Файл пустой или больше 20 МБ.')
+    sha=hashlib.sha256(data).hexdigest()
+    with db() as conn:
+        if source_id:
+            source=conn.execute("SELECT * FROM catalog_sources WHERE id=%s FOR UPDATE",(source_id,)).fetchone()
+            if not source or source['supplier_id']!=supplier_id or source['kind']!=kind:
+                raise HTTPException(422,'Выберите источник этого поставщика и формата.')
+        else:
+            source=conn.execute("INSERT INTO catalog_sources(supplier_id,name,kind) VALUES(%s,%s,%s) RETURNING *",(supplier_id,name.strip(),kind)).fetchone()
+        document=conn.execute("""INSERT INTO documents(source_id,filename,checksum,contents) VALUES(%s,%s,%s,%s)
+              ON CONFLICT(source_id,checksum) DO NOTHING RETURNING id""",(source['id'],filename,sha,data)).fetchone()
+        if not document:
+            raise HTTPException(409,'Этот файл уже загружен в данный каталог.')
+        job=conn.execute("INSERT INTO import_jobs(source_id,document_id) VALUES(%s,%s) RETURNING id",(source['id'],document['id'])).fetchone()
+        audit(conn,request.state.actor,'upload','catalog_sources',source['id'],{'job_id':job['id'],'document_id':document['id']})
+        return {'id':job['id'],'source_id':source['id']}
+
+@app.get('/api/jobs')
+def jobs(offset:int=Query(0,ge=0)):
+    with db() as conn:
+        return conn.execute("""SELECT j.*,s.name AS source,d.filename,
+          (SELECT count(*) FROM import_candidates c WHERE c.job_id=j.id) AS candidates
+          FROM import_jobs j JOIN catalog_sources s ON s.id=j.source_id
+          LEFT JOIN documents d ON d.id=j.document_id ORDER BY j.id DESC LIMIT 100 OFFSET %s""",(offset,)).fetchall()
+
+@app.post('/api/jobs/{id}/retry')
+def retry(id:int,request:Request):
+    with db() as conn:
+        row=conn.execute("UPDATE import_jobs SET status='queued',error='',started_at=NULL,finished_at=NULL WHERE id=%s AND status='failed' RETURNING id",(id,)).fetchone()
+        if not row: raise HTTPException(409,'Повтор доступен для неудачных импортов.')
+        audit(conn,request.state.actor,'retry','import_jobs',id,{})
+        return row
+
+@app.get('/api/candidates')
+def candidates(job_id:int|None=None,status:Literal['pending','approved','rejected']='pending',offset:int=Query(0,ge=0)):
+    with db() as conn:
+        return conn.execute("""SELECT c.*,j.document_id,s.name AS source,s.supplier_id FROM import_candidates c
+          JOIN import_jobs j ON j.id=c.job_id JOIN catalog_sources s ON s.id=j.source_id
+          WHERE c.status=%s AND (%s::bigint IS NULL OR c.job_id=%s) ORDER BY c.id LIMIT 100 OFFSET %s""",(status,job_id,job_id,offset)).fetchall()
+
+class Review(BaseModel):
+    decision:Literal['approve','reject']
+    existing_product_id:int|None=Field(None,gt=0)
+    product:Product|None=None
+    identifier:str=Field('',max_length=250)
+    identifier_kind:Literal['OEM','MPN','SKU','other']='other'
+    price:float|None=Field(None,ge=0,le=99999999999999)
+    currency:str=Field('',max_length=8)
+
+@app.post('/api/candidates/{id}/review')
+def review(id:int,data:Review,request:Request):
+    actor=request.state.actor
+    with db() as conn:
+        row=conn.execute("""SELECT c.*,j.document_id,s.supplier_id FROM import_candidates c
+          JOIN import_jobs j ON j.id=c.job_id JOIN catalog_sources s ON s.id=j.source_id
+          WHERE c.id=%s FOR UPDATE OF c""",(id,)).fetchone()
+        if not row: raise HTTPException(404,'Кандидат не найден.')
+        # Serialize approval within one job so the last reviewer completes it.
+        conn.execute("SELECT id FROM import_jobs WHERE id=%s FOR UPDATE",(row['job_id'],))
+        if row['status']!='pending': raise HTTPException(409,'Кандидат уже проверен.')
+        product_id=None
+        if data.decision=='approve':
+            if bool(data.existing_product_id)==bool(data.product):
+                raise HTTPException(422,'Выберите существующий или создайте новый товар.')
+            if data.existing_product_id:
+                product=conn.execute("SELECT * FROM products WHERE id=%s",(data.existing_product_id,)).fetchone()
+                if not product: raise HTTPException(404,'Товар не найден.')
+            else:
+                p=data.product.model_dump()
+                # Reject exact existing identity, allow explicit linking.
+                conn.execute("SELECT pg_advisory_xact_lock(98217344)")
+                if conn.execute("""SELECT id FROM products WHERE lower(name)=lower(%s)
+                     AND brand_id IS NOT DISTINCT FROM %s AND model_id IS NOT DISTINCT FROM %s LIMIT 1""",
+                     (p['name'],p['brand_id'],p['model_id'])).fetchone():
+                    raise HTTPException(409,'Похожая товарная запись уже существует. Используйте привязку к товару.')
+                product=write(conn,'products',p,actor)
+            product_id=product['id']
+            if data.identifier.strip():
+                norm=normalize_identifier(data.identifier)
+                if not norm: raise HTTPException(422,'Неверный артикул.')
+                conn.execute("""INSERT INTO product_identifiers(product_id,manufacturer_id,kind,raw_value,normalized_value,verified,document_id)
+                     VALUES(%s,%s,%s,%s,%s,false,%s) ON CONFLICT DO NOTHING""",
+                    (product_id,product['brand_id'],data.identifier_kind,data.identifier,norm,row['document_id']))
+            sku=data.identifier if data.identifier_kind=='SKU' else ''
+            conn.execute("""INSERT INTO supplier_offers(product_id,supplier_id,supplier_sku,document_id,price,currency)
+              VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(product_id,supplier_id,supplier_sku) DO UPDATE
+              SET document_id=excluded.document_id,price=coalesce(excluded.price,supplier_offers.price),
+              currency=CASE WHEN excluded.currency='' THEN supplier_offers.currency ELSE excluded.currency END""",
+              (product_id,row['supplier_id'],sku,row['document_id'],data.price,data.currency))
+        status='approved' if product_id else 'rejected'
+        conn.execute("UPDATE import_candidates SET status=%s,product_id=%s,reviewed_at=now() WHERE id=%s",(status,product_id,id))
+        audit(conn,actor,status,'import_candidates',id,{'product_id':product_id,'document_id':row['document_id']})
+        conn.execute("""UPDATE import_jobs SET status='complete' WHERE id=%s
+           AND NOT EXISTS(SELECT 1 FROM import_candidates WHERE job_id=%s AND status='pending')""",(row['job_id'],row['job_id']))
+    return {'status':status,'product_id':product_id}
