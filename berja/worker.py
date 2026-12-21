@@ -1,5 +1,7 @@
 """Durable job queue. One worker by default, can safely claim distinct jobs."""
 import hashlib
+import json
+import base64
 import time
 import logging
 
@@ -7,6 +9,8 @@ from berja.db import db,jsonb
 from berja.importers import file_drafts,collect_drafts,ImportProblem
 from berja.webimport import website_bytes,page_drafts
 from berja.gemini import enrich
+from berja.crawler import crawl
+from berja.importers import Draft
 
 def claim():
     with db() as conn:
@@ -22,9 +26,26 @@ def process(job):
         source=conn.execute("SELECT * FROM catalog_sources WHERE id=%s",(job['source_id'],)).fetchone()
         document=conn.execute("SELECT * FROM documents WHERE id=%s",(job['document_id'],)).fetchone() if job['document_id'] else None
     if source['kind']=='website':
-        raw=website_bytes(source['url'])
+        pages,errors,truncated=crawl(source['url'])
+        raw=json.dumps({"pages":[{"url":url,"html_b64":base64.b64encode(data).decode("ascii")} for url,data in pages]},sort_keys=True).encode()
         checksum=hashlib.sha256(raw).hexdigest()
-        drafts=collect_drafts(d for i,original in enumerate(page_drafts(raw)) for d in (enrich(original) if i<10 else [original]))
+        def candidates():
+            budget=10
+            seen=set()
+            for url,data in pages:
+                try: originals=list(page_drafts(data))
+                except ImportProblem: continue
+                for original in originals:
+                    results=enrich(original) if budget>0 and not original.payload else [original]
+                    if not original.payload: budget-=1
+                    for d in results:
+                        key=json.dumps(d.payload,sort_keys=True) if d.payload else None
+                        if key and key in seen: continue
+                        if key: seen.add(key)
+                        yield Draft(url+" · "+d.locator,{**d.raw,"url":url},d.payload)
+            if errors or truncated:
+                yield Draft("Отчёт обхода",{"errors":errors,"limit_reached":truncated,"pages":len(pages)}, {})
+        drafts=collect_drafts(candidates())
     else:
         if not document: raise ImportProblem('Файл отсутствует.')
         raw=bytes(document['contents'])
@@ -35,7 +56,7 @@ def process(job):
         if current['status']!='processing': return
         if source['kind']=='website':
             document=conn.execute("""INSERT INTO documents(source_id,filename,checksum,contents) VALUES(%s,%s,%s,%s)
-                ON CONFLICT(source_id,checksum) DO NOTHING RETURNING id""",(source['id'],'page.html',checksum,raw)).fetchone()
+                ON CONFLICT(source_id,checksum) DO NOTHING RETURNING id""",(source['id'],'crawl.json',checksum,raw)).fetchone()
             if not document:
                 conn.execute("UPDATE import_jobs SET status='duplicate',finished_at=now() WHERE id=%s",(job['id'],))
                 return
