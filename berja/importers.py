@@ -122,14 +122,31 @@ def file_drafts(kind,data):
             raise ImportProblem('PDF защищён паролем.')
         if len(pdf.pages)>300:
             raise ImportProblem('Больше 300 страниц. Разделите PDF.')
+        import time
+        import subprocess
+        from berja.ocr import recognize_page
+        ocr_attempts=0
+        deadline=time.monotonic()+180
         for i,page in enumerate(pdf.pages,1):
             t=(page.extract_text() or '').strip()
+            method="pdf_text"
+            notice="Нет текста. OCR не вернул результат."
+            if not t:
+                if ocr_attempts>=10 or time.monotonic()>=deadline:
+                    notice="Достигнут лимит OCR. Разделите сканированный каталог."
+                else:
+                    ocr_attempts+=1
+                    try:
+                        t=recognize_page(data,i,timeout=max(1,min(20,int((deadline-time.monotonic())/2))))
+                        method="ocr"
+                    except (OSError,subprocess.SubprocessError):
+                        notice="OCR недоступен или завершился ошибкой. Проверьте зависимости и файл."
             # Preserve page evidence in chunks. Do not guess products, models or compatibility.
             if not t:
-                yield Draft(f'PDF, страница {i}',{'notice':'Нет текста. Для скана требуется OCR.'},{})
+                yield Draft(f'PDF, страница {i}',{'notice':notice},{})
             else:
                 for j in range(0,len(t),MAX_CELL):
-                    yield Draft(f'PDF, страница {i}, фрагмент {j//MAX_CELL+1}',{'text':t[j:j+MAX_CELL]}, {})
+                    yield Draft(f'PDF, страница {i}, фрагмент {j//MAX_CELL+1}',{'text':t[j:j+MAX_CELL],'method':method}, {})
     else:
         raise ImportProblem('Формат файла не поддерживается.')
 
