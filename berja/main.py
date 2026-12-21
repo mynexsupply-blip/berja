@@ -2,11 +2,12 @@ import base64
 import hashlib
 import hmac
 import os
+import time
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form, Query
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field, ValidationError
 from psycopg import errors
 
@@ -18,9 +19,19 @@ from berja.webimport import public_url
 STATIC=Path(__file__).parent/'static'
 app=FastAPI(title='BERJA',docs_url=None,redoc_url=None,openapi_url=None)
 
+def session_signature(user,password,expires):
+    return hmac.new(password.encode(),('berja-session-v1:'+user+':'+expires).encode(),hashlib.sha256).hexdigest()
+
+def valid_session(request,user,password):
+    try:
+        expires,signature=request.cookies.get('berja_session','').split('.',1)
+        return int(time.time())<int(expires)<=int(time.time())+28800 and hmac.compare_digest(signature,session_signature(user,password,expires))
+    except (ValueError,TypeError):
+        return False
+
 @app.middleware('http')
 async def protect(request: Request,call_next):
-    if request.url.path!='/healthz':
+    if request.url.path not in ('/healthz','/login','/login.css','/login.js'):
         user=os.getenv('ADMIN_USER','admin')
         password=os.getenv('ADMIN_PASSWORD','')
         if len(password)<24:
@@ -31,7 +42,9 @@ async def protect(request: Request,call_next):
             ok=scheme.lower()=='basic' and hmac.compare_digest(credentials.encode(),(user+':'+password).encode())
         except (ValueError,UnicodeError):
             ok=False
-        if not ok:
+        if not ok and not valid_session(request,user,password):
+            if request.url.path=='/' and 'text/html' in request.headers.get('accept',''):
+                return RedirectResponse('/login',status_code=303,headers={'Cache-Control':'no-store'})
             return PlainTextResponse('Вход в BERJA',401,headers={'WWW-Authenticate':'Basic realm="BERJA", charset="UTF-8"'})
         request.state.actor=user
         if request.method not in ('GET','HEAD','OPTIONS'):
@@ -78,6 +91,35 @@ def health():
     with db() as conn:
         conn.execute('SELECT 1')
     return {'status':'ok'}
+
+@app.get('/login')
+def login_page(): return FileResponse(STATIC/'login.html')
+@app.get('/login.css')
+def login_style(): return FileResponse(STATIC/'login.css',media_type='text/css')
+@app.get('/login.js')
+def login_script(): return FileResponse(STATIC/'login.js',media_type='application/javascript')
+
+@app.post('/login')
+async def login(request:Request):
+    if request.headers.get('x-berja-request')!='1':
+        raise HTTPException(403,'Запрос отклонён.')
+    try: size=int(request.headers.get('content-length','-1'))
+    except ValueError: size=-1
+    if not 0<size<=4096: raise HTTPException(413,'Недопустимый размер запроса.')
+    user=os.getenv('ADMIN_USER','admin')
+    password=os.getenv('ADMIN_PASSWORD','')
+    if len(password)<24: raise HTTPException(503,'Вход пока не настроен.')
+    try:
+        data=await request.json()
+        supplied=(data['username']+':'+data['password']).encode()
+    except (ValueError,TypeError,KeyError,AttributeError):
+        raise HTTPException(400,'Проверьте данные входа.')
+    if not hmac.compare_digest(supplied,(user+':'+password).encode()):
+        raise HTTPException(401,'Неверный логин или пароль.')
+    expires=str(int(time.time())+28800)
+    response=JSONResponse({'ok':True})
+    response.set_cookie('berja_session',expires+'.'+session_signature(user,password,expires),max_age=28800,httponly=True,samesite='strict',secure=request.url.scheme=='https')
+    return response
 
 @app.get('/')
 def home(): return FileResponse(STATIC/'index.html')
