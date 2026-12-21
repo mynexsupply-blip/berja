@@ -65,6 +65,7 @@ PDF извлекается через pypdf. Кандидат содержит �
 ## Обновление, резервная копия и секреты
 
 ```bash
+umask 022
 git pull --ff-only
 docker compose up -d --build
 docker compose ps
@@ -74,9 +75,7 @@ docker compose logs --tail=80 worker
 Миграции выполняет контейнер migrate до старта web/worker. Уже применённые файлы миграций нельзя редактировать, добавляйте новые. Перед обновлением сделайте резервную копию. PostgreSQL содержит и исходные файлы, и записи.
 
 ```bash
-umask 077
-mkdir -p backups
-docker compose exec -T db pg_dump -U postgres -d berja -Fc > backups/berja-$(date +%F-%H%M).dump
+(umask 077; mkdir -p backups; docker compose exec -T db pg_dump -U postgres -d berja -Fc > "backups/berja-$(date +%F-%H%M).dump")
 ```
 
 Перенесите зашифрованную копию в закрытое хранилище. Для восстановления используйте отдельную пустую тестовую БД с ролью berja и pg_restore, проверьте её перед переключением production. Не выполняйте docker compose down -v, это удаляет базу. Ротация пароля PostgreSQL требует ALTER ROLE в базе и обновления .env; изменение только .env не меняет уже инициализированный пароль БД.

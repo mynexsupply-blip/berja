@@ -3,8 +3,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && groupadd -r berja && useradd -r -g berja -u 10001 berja
-COPY berja ./berja
-COPY migrations ./migrations
+COPY --chown=berja:berja berja ./berja
+COPY --chown=berja:berja migrations ./migrations
 RUN mkdir -p /var/lib/berja-settings && chown berja:berja /var/lib/berja-settings && chmod 700 /var/lib/berja-settings
 USER berja
 EXPOSE 8000
