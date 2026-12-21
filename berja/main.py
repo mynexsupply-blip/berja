@@ -153,6 +153,22 @@ def import_dashboard(days:int=Query(7,ge=1,le=90)):
             ORDER BY (j.status='failed') DESC NULLS LAST,s.id DESC LIMIT 100""").fetchall()
         return {"days":days,"totals":totals,"queue":queue,"sources":sources}
 
+@app.get('/api/search-dictionary')
+def search_dictionary(q:str=Query('',max_length=200),offset:int=Query(0,ge=0)):
+    from berja.search_dictionary import vocabulary,norm
+    with db() as conn: terms=vocabulary(conn)
+    if q: terms=[t for t in terms if norm(q) in norm(t["term"])]
+    return {"total":len(terms),"rows":terms[offset:offset+100]}
+
+class TenderPreview(BaseModel):
+    text:str=Field(min_length=1,max_length=20000)
+
+@app.post('/api/search-dictionary/preview')
+def dictionary_preview(data:TenderPreview):
+    from berja.search_dictionary import vocabulary,match
+    with db() as conn: hits=match(data.text,vocabulary(conn))
+    return {"hits":hits[:100],"score":max((h["weight"] for h in hits),default=0)}
+
 @app.get('/api/summary')
 def summary():
     with db() as conn:

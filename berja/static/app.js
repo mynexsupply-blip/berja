@@ -15,7 +15,7 @@ const schema={
  supplier_offers:{title:"Предложения",singular:"Предложение",sub:"Поставщики товаров и закрытые закупочные цены",fields:[ref("product_id","Товар","products",true),ref("supplier_id","Поставщик","suppliers",true),field("supplier_sku","Код поставщика"),field("price","Цена","number",{min:0,step:"0.0001"}),field("currency","Валюта")],cols:["product_id","supplier_id","supplier_sku","price","currency"]}
 };
 const names={normalized_value:"Нормализованный код"};
-const sections=[["overview","◫","Обзор"],["products","▣","Товары"],["categories","☷","Категории"],["brands","◇","Бренды"],["equipment_models","▤","Модели"],["product_identifiers","#","Артикулы"],["suppliers","⊞","Поставщики"],["supplier_offers","₽","Предложения"],["sources","↧","Каталоги / импорт"],["review","✓","На проверке"],["ai","⚙","Настройки AI"]];
+const sections=[["overview","◫","Обзор"],["products","▣","Товары"],["categories","☷","Категории"],["brands","◇","Бренды"],["equipment_models","▤","Модели"],["product_identifiers","#","Артикулы"],["suppliers","⊞","Поставщики"],["supplier_offers","₽","Предложения"],["sources","↧","Каталоги / импорт"],["review","✓","На проверке"],["dictionary","⌕","Поисковый словарь"],["ai","⚙","Настройки AI"]];
 let current="",generation=0,offset=0,query="",refCache={};
 function notify(message){const t=$("#toast");t.textContent=message;t.style.display="block";clearTimeout(notify.timer);notify.timer=setTimeout(()=>t.style.display="none",5000)}
 async function api(path,options={}){
@@ -130,7 +130,7 @@ async function review(token){const job=location.hash.split("/")[1],rows=await ap
  const cards=el("div",null,"cards");for(const r of rows){let p=r.payload||{},c=el("article",null,"card");add(c,add(el("div",null,"row"),statusTag(r.status),el("span","№ "+r.id,"muted")),el("h2",p.name||"Требуется извлечение товара"),el("p",r.source+" · "+r.locator,"muted"),el("p",[p.brand,p.model,p.identifier].filter(Boolean).join(" · ")),r.raw.category?tag(r.raw.category,"good"):null,r.raw.review_reason?el("p",r.raw.review_reason,"muted"):null,sourceLink(r.raw.url),el("pre",JSON.stringify(r.raw,null,2),"evidence"));if(r.status==="pending")add(c,add(el("div",null,"row"),button("Проверить / утвердить",()=>reviewEdit(r),"primary"),button("Отклонить",async()=>{try{if(confirm("Отклонить эту запись?")){await api("candidates/"+r.id+"/review",{method:"POST",body:{decision:"reject"}});render()}}catch(e){notify(e.message)}},"danger")));cards.append(c)}workspace.append(cards);const bottom=el("div",null,"surface");pageControls(bottom,rows.length);workspace.append(bottom);
 }
 const nav=$("#nav");for(const [key,icon,label] of sections){if(key==="products"||key==="suppliers"||key==="sources")nav.append(el("div",key==="products"?"Номенклатура":key==="suppliers"?"Партнёры":"Обогащение","navlabel"));const a=el("a");a.href="#"+key;a.dataset.key=key;add(a,el("i",icon),el("span",label));nav.append(a)}
-async function render(){const key=location.hash.slice(1).split("/")[0]||"overview",token=++generation;if(current!==key){current=key;offset=0;query=""}refCache={};document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("selected",a.dataset.key===key));$("#side").classList.remove("open");workspace.replaceChildren();try{if(schema[key])await catalog(key,token);else if(key==="sources")await sources(token);else if(key==="review")await review(token);else if(key==="ai")await aiSettings(token);else if(key==="results")await importResults(token);else await overview(token)}catch(e){if(token===generation)workspace.append(el("div",e.message,"notice"))}}
+async function render(){const key=location.hash.slice(1).split("/")[0]||"overview",token=++generation;if(current!==key){current=key;offset=0;query=""}refCache={};document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("selected",a.dataset.key===key));$("#side").classList.remove("open");workspace.replaceChildren();try{if(schema[key])await catalog(key,token);else if(key==="sources")await sources(token);else if(key==="review")await review(token);else if(key==="dictionary")await dictionaryView(token);else if(key==="ai")await aiSettings(token);else if(key==="results")await importResults(token);else await overview(token)}catch(e){if(token===generation)workspace.append(el("div",e.message,"notice"))}}
 $("#menu").onclick=()=>$("#side").classList.toggle("open");window.addEventListener("hashchange",()=>{offset=0;render()});window.addEventListener("unhandledrejection",e=>{notify(e.reason.message);e.preventDefault()});render();
 
 async function aiSettings(token){
@@ -274,4 +274,14 @@ async function importResults(token){
  if(r.ai_usage?.proposals!=null)reasons.append(el("p","Предложено Gemini: "+r.ai_usage.proposals+" · Не подтвердилось при проверке: "+(r.ai_usage.rejected_proposals||0),"muted"));
  if(r.ai_requests||r.ai_skipped){const quota=el("a","Проверить реальные квоты проекта в Google AI Studio","source-link");quota.href="https://aistudio.google.com/rate-limit";quota.target="_blank";quota.rel="noopener noreferrer";reasons.append(quota)}
  if(reasons.childNodes.length)workspace.append(resultSection("Причины фильтрации и расход AI",reasons));
+}
+
+async function dictionaryView(token){
+ const d=await api("search-dictionary?offset="+offset+"&q="+encodeURIComponent(query));if(token!==generation)return;
+ heading("Поисковый словарь","Активный ассортимент, подтверждённые артикулы и многоязычные термины");
+ const search=el("input");search.placeholder="Найти термин";search.value=query;
+ workspace.append(add(el("div",null,"row"),search,button("Поиск",()=>{query=search.value;offset=0;render()})));
+ const sample=el("textarea");sample.placeholder="Вставьте текст тендера для проверки";const out=el("div");
+ workspace.append(add(el("section",null,"card"),el("h2","Проверка релевантности"),sample,button("Проверить",async()=>{try{const r=await api("search-dictionary/preview",{method:"POST",body:{text:sample.value}});out.replaceChildren(el("p","Максимальный вес совпадения: "+r.score),table(["Термин","Тип","Вес"],r.hits.map(h=>[h.term,h.kind,h.weight])))}catch(e){notify(e.message)}}),out));
+ workspace.append(table(["Термин","Тип","Вес","Группа"],d.rows.map(t=>[t.term,t.kind,t.weight,t.category||"—"])));pageControls(workspace,d.rows.length,d.total)
 }
