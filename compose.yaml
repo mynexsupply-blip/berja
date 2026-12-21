@@ -56,6 +56,15 @@ services:
   worker:
     <<: *app
     command: ["python", "-m", "berja.worker"]
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: berja
+      PGUSER: berja
+      PGPASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      GEMINI_PUBLIC_WEB_ENABLED: ${GEMINI_PUBLIC_WEB_ENABLED:-0}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
     mem_limit: 768m
     depends_on:
       db:

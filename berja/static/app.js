@@ -43,12 +43,34 @@ async function inputFor(f,value){
  if(f.min!==undefined)node.min=f.min;if(f.max!==undefined)node.max=f.max;if(f.step)node.step=f.step;
  if(f.type==="file")node.accept=".xlsx,.xls,.csv,.pdf";
  if(f.type==="ref"){
-   node.min=1;node.placeholder="ID или выберите из списка";
-   const dl=el("datalist");dl.id="ref-"+f.key+"-"+Math.random().toString(36).slice(2);
-   for(const r of await options(f.table)){const o=el("option",r.name||r.raw_value);o.value=r.id;dl.append(o)}
-   node.setAttribute("list",dl.id);label.append(dl);
-   if(value){try{const r=await api("catalog/"+f.table+"/"+value);label.append(el("small",r.name||r.raw_value,"muted"))}catch{}}
-   label.append(el("small","Можно ввести ID из справочника.","muted"));
+   node=el("select");node.name=f.key;node.required=!!f.required;
+   const empty=el("option",f.required?"Выберите из справочника":"Не указано");empty.value="";node.append(empty);
+   const search=el("input");search.type="search";search.placeholder="Поиск по названию или коду";search.setAttribute("aria-label","Поиск: "+f.label);
+   let selected=value, seq=0;
+   async function load(q=""){
+     const ticket=++seq;
+     const rows=(await api("catalog/"+f.table+"?limit=200&q="+encodeURIComponent(q))).rows;
+     if(ticket!==seq)return;
+     const keep=node.value||selected;
+     if(keep&&!rows.some(r=>String(r.id)===String(keep))){
+       try{rows.unshift(await api("catalog/"+f.table+"/"+keep))}catch{}
+     }
+     if(ticket!==seq)return;
+     node.replaceChildren(empty);
+     for(const r of rows){const o=el("option",r.name||r.raw_value||("#"+r.id));o.value=r.id;node.append(o)}
+     node.value=keep||"";
+   }
+   node.onchange=()=>{selected=node.value};
+   let timer;search.oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>load(search.value).catch(e=>notify(e.message)),250)};
+   label.append(search);await load();
+   if(f.table==="suppliers"){
+     const create=button("+ Новый поставщик",async()=>{
+       const name=window.prompt("Название нового поставщика");
+       if(!name||!name.trim())return;
+       try{const row=await api("catalog/suppliers",{method:"POST",body:{name:name.trim(),active:true}});selected=row.id;node.value="";search.value="";refCache={};await load();notify("Поставщик создан")}catch(e){notify(e.message)}
+     });
+     label.append(create);
+   }
  }
  label.append(node);return label;
 }

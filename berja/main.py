@@ -68,7 +68,7 @@ async def duplicate(request,exc):
 
 @app.exception_handler(errors.ForeignKeyViolation)
 async def reference(request,exc):
-    return JSONResponse({'detail':'Связанная запись не найдена или используется.'},409)
+    return JSONResponse({'detail':'Связанная запись не найдена или используется. Проверьте выбранного поставщика, товар или категорию.'},409)
 
 @app.exception_handler(errors.CheckViolation)
 async def constraint(request,exc):

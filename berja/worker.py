@@ -6,6 +6,7 @@ import logging
 from berja.db import db,jsonb
 from berja.importers import file_drafts,collect_drafts,ImportProblem
 from berja.webimport import website_bytes,page_drafts
+from berja.gemini import enrich
 
 def claim():
     with db() as conn:
@@ -23,7 +24,7 @@ def process(job):
     if source['kind']=='website':
         raw=website_bytes(source['url'])
         checksum=hashlib.sha256(raw).hexdigest()
-        drafts=collect_drafts(page_drafts(raw))
+        drafts=collect_drafts(d for i,original in enumerate(page_drafts(raw)) for d in (enrich(original) if i<10 else [original]))
     else:
         if not document: raise ImportProblem('Файл отсутствует.')
         raw=bytes(document['contents'])
