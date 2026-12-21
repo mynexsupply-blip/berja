@@ -205,6 +205,16 @@ def new_website(data:Source,request:Request):
         audit(conn,request.state.actor,'create','catalog_sources',source['id'],{'kind':'website'})
         return source
 
+@app.post('/api/sources/{id}/schedule')
+def source_schedule(id:int,request:Request,enabled:bool):
+    with db() as conn:
+        s=conn.execute("""UPDATE catalog_sources SET auto_refresh=%s,
+            next_refresh_at=CASE WHEN %s THEN now()+interval '24 hours' ELSE NULL END
+            WHERE id=%s AND kind='website' RETURNING *""",(enabled,enabled,id)).fetchone()
+        if not s: raise HTTPException(404,'Источник сайта не найден.')
+        audit(conn,request.state.actor,'schedule','catalog_sources',id,{'enabled':enabled})
+        return s
+
 @app.post('/api/sources/{id}/run')
 def queue_site(id:int,request:Request):
     with db() as conn:
@@ -242,7 +252,7 @@ def upload(request:Request,supplier_id:int=Form(...,gt=0),name:str=Form(...,min_
 @app.get('/api/jobs')
 def jobs(offset:int=Query(0,ge=0)):
     with db() as conn:
-        return conn.execute("""SELECT j.id,j.source_id,j.document_id,j.status,j.error,j.created_at,j.started_at,j.finished_at,
+        return conn.execute("""SELECT j.id,j.source_id,j.document_id,j.status,j.error,j.scheduled,j.created_at,j.started_at,j.finished_at,
           j.report - 'events' - 'page_results' AS report,s.name AS source,s.kind,d.filename,
           (SELECT count(*) FROM import_candidates c WHERE c.job_id=j.id) AS candidates
           FROM import_jobs j JOIN catalog_sources s ON s.id=j.source_id

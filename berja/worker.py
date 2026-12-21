@@ -354,6 +354,8 @@ def process(job,report=None):
             (status,document_id,jsonb(report),job['id']))
 
 def run_once():
+    from berja.scheduler import enqueue_due
+    enqueue_due()
     job=claim()
     if not job: return False
     report=new_report()
