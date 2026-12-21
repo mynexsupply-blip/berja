@@ -15,6 +15,7 @@ from berja.db import db,jsonb
 from berja.catalog import TABLES,write,audit,Product
 from berja.importers import MAX_BYTES,normalize_identifier,ImportProblem
 from berja.webimport import public_url
+from berja import ai_settings
 
 STATIC=Path(__file__).parent/'static'
 app=FastAPI(title='BERJA',docs_url=None,redoc_url=None,openapi_url=None)
@@ -315,3 +316,24 @@ def review(id:int,data:Review,request:Request):
         conn.execute("""UPDATE import_jobs SET status='complete' WHERE id=%s
            AND NOT EXISTS(SELECT 1 FROM import_candidates WHERE job_id=%s AND status='pending')""",(row['job_id'],row['job_id']))
     return {'status':status,'product_id':product_id}
+
+class GeminiSettings(BaseModel):
+    key: str = Field(default="",max_length=200)
+    model: str = Field(max_length=110)
+    enabled: bool = False
+    clear: bool = False
+
+@app.get('/api/settings/gemini')
+def gemini_settings():
+    return ai_settings.public(ai_settings.load())
+
+@app.put('/api/settings/gemini')
+def update_gemini(data:GeminiSettings):
+    try:
+        return ai_settings.save(data.key,data.model,data.enabled,data.clear)
+    except ValueError:
+        raise HTTPException(422,'Проверьте API-ключ и название модели.')
+
+@app.post('/api/settings/gemini/check')
+def check_gemini():
+    return ai_settings.check()

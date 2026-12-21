@@ -5,6 +5,7 @@ import csv
 import re
 import unicodedata
 import zipfile
+from itertools import chain
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_ROWS = 10000
@@ -26,10 +27,10 @@ def cell(value):
     return str(value if value is not None else '').strip()[:MAX_CELL]
 
 HEADERS = {
-    'name': {'name','product','product name','description','наименование','товар','название','номенклатура','наименование товара','описание','mahsulot','nomi','mahsulot nomi'},
+    'name': {'name','product','product name','description','наименование','товар','название','номенклатура','наименование товара','описание','mahsulot','nomi','mahsulot nomi','item name','item description','наименование запчасти','наименование продукции','название товара','产品名称','品名'},
     'brand': {'brand','manufacturer','бренд','марка','производитель','ishlab chiqaruvchi'},
     'model': {'model','модель','modeli'},
-    'identifier': {'sku','mpn','oem','part number','part no','артикул','код','номер детали','partnumber','каталожный номер','kod'},
+    'identifier': {'sku','mpn','oem','part number','part no','артикул','код','номер детали','partnumber','каталожный номер','kod','part no.','oem number','номер запчасти','номер по каталогу','артикул производителя','деталь №'},
     'description': {'specification','specs','характеристики','технические характеристики','примечание','details'},
     'price': {'price','цена','стоимость','narx'},
     'currency': {'currency','валюта'},
@@ -38,28 +39,39 @@ HEADERS = {
 def header_key(value):
     return re.sub(r'\s+',' ',cell(value).casefold().replace('_',' ')).strip()
 
+def row_mapping(values):
+    mapping={}
+    for i,v in enumerate(values):
+        for key,names in HEADERS.items():
+            if header_key(v) in names and key not in mapping:
+                mapping[key]=i
+    return mapping
+
 def tabular(rows, sheet):
-    header, mapping = None, {}
-    for index, values in enumerate(rows,1):
-        if index > MAX_ROWS + 1:
+    iterator=iter(rows)
+    prefix=[]
+    for _ in range(30):
+        try: prefix.append(next(iterator))
+        except StopIteration: break
+    options=[]
+    for i,row in enumerate(prefix):
+        mapping=row_mapping(row)
+        if mapping and ('name' in mapping or 'identifier' in mapping):
+            options.append((len(mapping),-i,mapping))
+    best=max(options,key=lambda x:x[:2]) if options else None
+    header_index=-best[1] if best else -1
+    mapping=best[2] if best else {}
+    header=[cell(v) for v in prefix[header_index]] if best else []
+    for index,values in enumerate(chain(prefix,iterator),1):
+        if index>MAX_ROWS+1:
             raise ImportProblem('Больше 10 000 строк. Разделите каталог.')
-        values = [cell(v) for v in values]
+        values=[cell(v) for v in values]
         if len(values)>100:
             raise ImportProblem('Больше 100 столбцов. Разделите таблицу.')
-        if not any(values):
-            continue
-        if header is None:
-            header = values
-            for i,v in enumerate(values):
-                for key, names in HEADERS.items():
-                    if header_key(v) in names and key not in mapping:
-                        mapping[key]=i
-            if mapping:
-                continue
-            # Unknown table layout: preserve the first row as a draft.
-            header = [f'Столбец {i+1}' for i in range(len(values))]
-        raw={f'{i+1}. {header[i] if i<len(header) else ""}':v for i,v in enumerate(values) if v}
-        payload={k:values[i] for k,i in mapping.items() if i<len(values) and values[i]}
+        if not any(values) or index==header_index+1: continue
+        if best and index>header_index+1 and row_mapping(values)==mapping: continue
+        raw={f'{i+1}. {header[i] if i<len(header) else "Столбец"}':v for i,v in enumerate(values) if v}
+        payload={k:values[i] for k,i in mapping.items() if i<len(values) and values[i]} if index>header_index+1 else {}
         yield Draft(f'{sheet}, строка {index}',raw,payload)
 
 def check_zip(data):

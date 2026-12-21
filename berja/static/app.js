@@ -15,7 +15,7 @@ const schema={
  supplier_offers:{title:"Предложения",singular:"Предложение",sub:"Поставщики товаров и закрытые закупочные цены",fields:[ref("product_id","Товар","products",true),ref("supplier_id","Поставщик","suppliers",true),field("supplier_sku","Код поставщика"),field("price","Цена","number",{min:0,step:"0.0001"}),field("currency","Валюта")],cols:["product_id","supplier_id","supplier_sku","price","currency"]}
 };
 const names={normalized_value:"Нормализованный код"};
-const sections=[["overview","◫","Обзор"],["products","▣","Товары"],["categories","☷","Категории"],["brands","◇","Бренды"],["equipment_models","▤","Модели"],["product_identifiers","#","Артикулы"],["suppliers","⊞","Поставщики"],["supplier_offers","₽","Предложения"],["sources","↧","Каталоги / импорт"],["review","✓","На проверке"]];
+const sections=[["overview","◫","Обзор"],["products","▣","Товары"],["categories","☷","Категории"],["brands","◇","Бренды"],["equipment_models","▤","Модели"],["product_identifiers","#","Артикулы"],["suppliers","⊞","Поставщики"],["supplier_offers","₽","Предложения"],["sources","↧","Каталоги / импорт"],["review","✓","На проверке"],["ai","⚙","Настройки AI"]];
 let current="",generation=0,offset=0,query="",refCache={};
 function notify(message){const t=$("#toast");t.textContent=message;t.style.display="block";clearTimeout(notify.timer);notify.timer=setTimeout(()=>t.style.display="none",5000)}
 async function api(path,options={}){
@@ -123,5 +123,22 @@ async function review(token){const job=location.hash.split("/")[1],rows=await ap
  const cards=el("div",null,"cards");for(const r of rows){let p=r.payload||{},c=el("article",null,"card");add(c,add(el("div",null,"row"),statusTag(r.status),el("span","№ "+r.id,"muted")),el("h2",p.name||"Требуется извлечение товара"),el("p",r.source+" · "+r.locator,"muted"),el("p",[p.brand,p.model,p.identifier].filter(Boolean).join(" · ")),el("pre",JSON.stringify(r.raw,null,2),"evidence"));if(r.status==="pending")add(c,add(el("div",null,"row"),button("Проверить / утвердить",()=>reviewEdit(r),"primary"),button("Отклонить",async()=>{try{if(confirm("Отклонить эту запись?")){await api("candidates/"+r.id+"/review",{method:"POST",body:{decision:"reject"}});render()}}catch(e){notify(e.message)}},"danger")));cards.append(c)}workspace.append(cards);const bottom=el("div",null,"surface");pageControls(bottom,rows.length);workspace.append(bottom);
 }
 const nav=$("#nav");for(const [key,icon,label] of sections){if(key==="products"||key==="suppliers"||key==="sources")nav.append(el("div",key==="products"?"Номенклатура":key==="suppliers"?"Партнёры":"Обогащение","navlabel"));const a=el("a");a.href="#"+key;a.dataset.key=key;add(a,el("i",icon),el("span",label));nav.append(a)}
-async function render(){const key=location.hash.slice(1).split("/")[0]||"overview",token=++generation;if(current!==key){current=key;offset=0;query=""}refCache={};document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("selected",a.dataset.key===key));$("#side").classList.remove("open");workspace.replaceChildren();try{if(schema[key])await catalog(key,token);else if(key==="sources")await sources(token);else if(key==="review")await review(token);else await overview(token)}catch(e){if(token===generation)workspace.append(el("div",e.message,"notice"))}}
+async function render(){const key=location.hash.slice(1).split("/")[0]||"overview",token=++generation;if(current!==key){current=key;offset=0;query=""}refCache={};document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("selected",a.dataset.key===key));$("#side").classList.remove("open");workspace.replaceChildren();try{if(schema[key])await catalog(key,token);else if(key==="sources")await sources(token);else if(key==="review")await review(token);else if(key==="ai")await aiSettings(token);else await overview(token)}catch(e){if(token===generation)workspace.append(el("div",e.message,"notice"))}}
 $("#menu").onclick=()=>$("#side").classList.toggle("open");window.addEventListener("hashchange",()=>{offset=0;render()});window.addEventListener("unhandledrejection",e=>{notify(e.reason.message);e.preventDefault()});render();
+
+async function aiSettings(token){
+ const data=await api("settings/gemini");if(token!==generation)return;
+ heading("Искусственный интеллект","Подключение Google Gemini для анализа публичных каталогов");
+ const card=el("section",null,"surface"),form=el("form"),status=el("p",data.configured?"Ключ сохранён · соединение ещё не проверено":"API-ключ не задан","muted");
+ const key=el("input");key.type="password";key.autocomplete="new-password";key.placeholder=data.configured?"Оставьте пустым, чтобы сохранить текущий ключ":"Введите API-ключ";
+ const model=el("input");model.value=data.model;model.required=true;
+ const enabled=el("input");enabled.type="checkbox";enabled.checked=data.enabled;
+ const link=el("a","Получить API-ключ в Google AI Studio");link.href="https://aistudio.google.com/apikey";link.target="_blank";link.rel="noopener noreferrer";
+ const message=el("p",null,"notice");message.setAttribute("role","status");
+ const save=el("button","Сохранить настройки","primary");save.type="submit";
+ const check=button("Проверить подключение",async()=>{check.disabled=true;try{const r=await api("settings/gemini/check",{method:"POST",body:{}});message.textContent=r.message}catch(e){message.textContent=e.message}finally{check.disabled=false}});
+ const clear=button("Удалить ключ",async()=>{if(!confirm("Удалить сохранённый ключ и отключить Gemini?"))return;try{await api("settings/gemini",{method:"PUT",body:{key:"",model:model.value,enabled:false,clear:true}});render()}catch(e){message.textContent=e.message}});
+ form.onsubmit=async e=>{e.preventDefault();save.disabled=true;try{await api("settings/gemini",{method:"PUT",body:{key:key.value.trim(),model:model.value.trim(),enabled:enabled.checked}});key.value="";notify("Настройки сохранены");render()}catch(e){message.textContent=e.message}finally{save.disabled=false}};
+ add(form,add(el("label"),el("span","API-ключ"),key),link,add(el("label"),el("span","Модель Gemini"),model),add(el("label",null,"row"),enabled,el("span","Разрешить анализ публичных сайтов поставщиков")),el("p","Excel, PDF и коммерческие цены не отправляются. Проверка доступности модели не выполняет генерацию.","muted"),add(el("div",null,"row"),save,check,clear),message);
+ add(card,el("h2","Google Gemini"),status,form);workspace.append(card);
+}
