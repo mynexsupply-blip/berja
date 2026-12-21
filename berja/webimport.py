@@ -11,6 +11,7 @@ import time
 import re
 
 from berja.importers import Draft, ImportProblem, cell
+from berja.diagnostics import DiagnosticProblem, network_problem
 
 AGENT='BERJA-Catalog/0.1'
 LIMIT=2*1024*1024
@@ -29,7 +30,7 @@ def public_url(url):
 def public_ips(hostname):
     ips=list(dict.fromkeys(x[4][0] for x in socket.getaddrinfo(hostname,443,type=socket.SOCK_STREAM)))
     if not ips or any(not ipaddress.ip_address(ip).is_global or ipaddress.ip_address(ip).is_multicast for ip in ips):
-        raise ImportProblem('Внутренние и специальные IP-адреса запрещены.')
+        raise DiagnosticProblem('Внутренние и специальные IP-адреса запрещены.',stage='website',code='UNSAFE_HOST',advice='Укажите публичный HTTPS-сайт.')
     return ips
 
 class PinnedHTTPS(http.client.HTTPSConnection):
@@ -46,8 +47,10 @@ class PinnedHTTPS(http.client.HTTPSConnection):
 
 def fetch(url, types):
     u=public_url(url)
-    ips=public_ips(u.hostname)
+    try: ips=public_ips(u.hostname)
+    except OSError as exc: raise network_problem(exc,"website") from None
     conn=PinnedHTTPS(u.hostname,ips[0])
+    limit=10*1024*1024 if any(t in types for t in ("application/pdf","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.ms-excel","text/csv")) else LIMIT
     try:
         target=(u.path or '/')+('?' + u.query if u.query else '')
         conn.request('GET',target,headers={'User-Agent':AGENT,'Accept':', '.join(types),'Accept-Encoding':'identity'})
@@ -55,11 +58,13 @@ def fetch(url, types):
         if response.status==404 and 'text/plain' in types:
             return None
         if response.status!=200:
-            raise ImportProblem(f'Сайт вернул HTTP {response.status}. Перенаправления и вход не поддерживаются.')
+            status=response.status
+            advice={401:"Требуется авторизация; закрытые источники не обходятся.",403:"Проверьте разрешение сайта; защита от роботов не обходится.",404:"Проверьте адрес или удалённую страницу.",429:"Сайт ограничил частоту запросов; повторите позже."}.get(status,"Укажите конечный публичный HTTPS-адрес без перенаправления." if 300<=status<400 else "Проверьте доступность сайта и повторите позже.")
+            raise DiagnosticProblem(f'Сайт вернул HTTP {status}.',stage='website',code='HTTP_'+str(status),http_status=status,advice=advice)
         if response.getheader('Content-Encoding','identity')!='identity':
-            raise ImportProblem('Сжатый HTTP ответ не поддерживается.')
+            raise DiagnosticProblem('Сайт вернул неподдерживаемое сжатие.',stage='website',code='CONTENT_ENCODING',advice='Нужен ответ без сжатия или отдельный адаптер.')
         if response.headers.get_content_type() not in types:
-            raise ImportProblem('Неподходящий формат ответа сайта.')
+            raise DiagnosticProblem('Неподходящий формат ответа сайта.',stage='website',code='CONTENT_TYPE',advice='Проверьте, что ссылка ведёт к HTML или поддерживаемому файлу.')
         start=time.monotonic()
         parts=[]
         n=0
@@ -67,10 +72,16 @@ def fetch(url, types):
             chunk=response.read1(65536)
             if not chunk: break
             n+=len(chunk)
-            if n>LIMIT or time.monotonic()-start>25:
-                raise ImportProblem('Ответ сайта слишком большой или медленный.')
+            if n>limit:
+                raise DiagnosticProblem(f'Ответ превышает лимит {limit//1048576} МБ.',stage='website',code='SIZE_LIMIT',advice='Разделите каталог или выберите отдельные страницы.')
+            if time.monotonic()-start>25:
+                raise DiagnosticProblem('Сайт слишком медленно передаёт данные.',stage='website',code='READ_TIMEOUT',advice='Повторите позже.')
             parts.append(chunk)
         return b''.join(parts)
+    except OSError as exc:
+        raise network_problem(exc,'website') from None
+    except http.client.HTTPException:
+        raise DiagnosticProblem("Некорректный HTTP-ответ сайта.",stage="website",code="HTTP_PROTOCOL",advice="Проверьте доступность сайта и повторите позже.") from None
     finally:
         conn.close()
 
@@ -137,7 +148,7 @@ def page_drafts(raw):
                 yield Draft(f'JSON-LD Product {count}',{**payload,"method":"json-ld","identifier_kind":kind,"specifications":specs,"category_hint":cell(d.get("category")) if isinstance(d.get("category"),str) else ""},payload)
     if not count:
         text=' '.join(p.text)
-        if not text: raise ImportProblem('Страница без доступного текста. Нужен каталог или отдельный адаптер.')
+        if not text: raise DiagnosticProblem('Страница без доступного HTML-текста.',stage='parse',code='NO_TEXT',advice='Возможно, каталог загружается JavaScript. Нужен публичный API, файл или адаптер.')
         for i in range(0,len(text),3600):
             yield Draft(f'HTML фрагмент {i//3600+1}',{'text':text[i:i+4000]},{})
 

@@ -40,7 +40,9 @@ def save(key,model,enabled,clear=False):
     return public(config)
 
 def check():
-    config=load()
+    try: config=load()
+    except (ValueError,OSError):
+        return {"ok":False,"code":"SETTINGS_ERROR","message":"Не удалось прочитать настройки Gemini.","advice":"Проверьте файл настроек на сервере."}
     if not config["key"]: return {"ok":False,"message":"Сначала сохраните API-ключ."}
     model=config["model"]
     if not re.fullmatch(r"gemini-[a-zA-Z0-9.-]{1,100}",model):
@@ -52,9 +54,11 @@ def check():
         ok="generateContent" in data.get("supportedGenerationMethods",[])
         return {"ok":ok,"message":"Ключ и модель доступны." if ok else "Модель не поддерживает генерацию."}
     except urllib.error.HTTPError as exc:
-        return {"ok":False,"message":"Google API вернул HTTP "+str(exc.code)+". Проверьте ключ, модель и доступ."}
-    except Exception:
-        return {"ok":False,"message":"Не удалось связаться с Google API."}
+        from berja.gemini import http_problem
+        return {"ok":False,**http_problem(exc).event()}
+    except Exception as exc:
+        from berja.diagnostics import network_problem
+        return {"ok":False,**network_problem(exc,"gemini").event()}
 
 def models(key=""):
     key=key.strip() or load()["key"]
@@ -77,6 +81,8 @@ def models(key=""):
             if not token: break
         return {"ok":bool(names),"models":sorted(names),"message":"Модели получены." if names else "Нет доступных моделей генерации."}
     except urllib.error.HTTPError as exc:
-        return {"ok":False,"models":[],"message":"Google API: HTTP "+str(exc.code)+". Проверьте ключ, регион и ограничения проекта."}
-    except Exception:
-        return {"ok":False,"models":[],"message":"Не удалось получить модели Google API."}
+        from berja.gemini import http_problem
+        return {"ok":False,"models":[],**http_problem(exc).event()}
+    except Exception as exc:
+        from berja.diagnostics import network_problem
+        return {"ok":False,"models":[],**network_problem(exc,"gemini").event()}

@@ -15,7 +15,7 @@ RULES = {
     "Расходные материалы": r"фильтр|смазк|масл\w* (?:мотор|гидравл)|\bfilter\b|lubricant|grease|coolant|filtr|滤芯",
     "Запасные части и комплектующие": r"запчаст|запасн\w* част|комплектующ|подшипник|сальник|уплотнен|spare part|replacement part|bearing|gasket|seal kit|ehtiyot qism|配件",
     "Горная и карьерная техника": r"карьер|горнодобы|горн\w* техник|дробил|шахтн|mining|quarry|haul truck|crusher|矿山",
-    "Строительная спецтехника": r"экскаватор|бульдозер|погрузчик|самосвал|автокран|грейдер|бетонн\w* насос|буров\w* стан|excavator|bulldozer|loader|dump truck|crane|grader|drill(?:ing)? rig|ekskavator|yuklagich|挖掘机",
+    "Строительная спецтехника": r"экскаватор|бульдозер|погрузчик|самосвал|автокран|(?:вседорожн\w*|гусеничн\w*|башенн\w*)\s+кран|грейдер|дорожн\w* каток|бетононасос|бетонн\w* насос|бетон[о]?смесител|буров\w* (?:стан|установк)|excavator|bulldozer|loader|dump truck|crane|grader|road roller|concrete (?:pump|mixer)|drill(?:ing)? rig|ekskavator|yuklagich|挖掘机",
 }
 CATEGORIES = (
     "Горная и карьерная техника", "Строительная спецтехника",

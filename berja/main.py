@@ -242,10 +242,29 @@ def upload(request:Request,supplier_id:int=Form(...,gt=0),name:str=Form(...,min_
 @app.get('/api/jobs')
 def jobs(offset:int=Query(0,ge=0)):
     with db() as conn:
-        return conn.execute("""SELECT j.*,s.name AS source,s.kind,d.filename,
+        return conn.execute("""SELECT j.id,j.source_id,j.document_id,j.status,j.error,j.created_at,j.started_at,j.finished_at,
+          j.report - 'events' - 'page_results' AS report,s.name AS source,s.kind,d.filename,
           (SELECT count(*) FROM import_candidates c WHERE c.job_id=j.id) AS candidates
           FROM import_jobs j JOIN catalog_sources s ON s.id=j.source_id
           LEFT JOIN documents d ON d.id=j.document_id ORDER BY j.id DESC LIMIT 100 OFFSET %s""",(offset,)).fetchall()
+
+@app.get('/api/jobs/{id}/results')
+def import_results(id:int,offset:int=Query(0,ge=0)):
+    with db() as conn:
+        job=conn.execute("""SELECT j.*,s.name AS source,s.kind,s.url AS source_url,d.filename
+            FROM import_jobs j JOIN catalog_sources s ON s.id=j.source_id
+            LEFT JOIN documents d ON d.id=j.document_id WHERE j.id=%s""",(id,)).fetchone()
+        if not job: raise HTTPException(404,"Импорт не найден.")
+        rows=conn.execute("""SELECT c.id,c.status,c.product_id,c.payload,c.locator,
+            c.raw->>'method' AS method,c.raw->>'url' AS url,c.raw->>'product_url' AS product_url,
+            c.raw->'sources' AS sources,c.raw->>'category' AS category,
+            c.raw->'specifications' AS specifications,c.raw->>'review_reason' AS review_reason,
+            c.raw->>'notice' AS notice,p.name AS product_name
+            FROM import_candidates c LEFT JOIN products p ON p.id=c.product_id
+            WHERE c.job_id=%s ORDER BY c.id LIMIT 100 OFFSET %s""",(id,offset)).fetchall()
+        counts={r["status"]:r["n"] for r in conn.execute(
+            "SELECT status,count(*) AS n FROM import_candidates WHERE job_id=%s GROUP BY status",(id,)).fetchall()}
+        return {"job":job,"rows":rows,"counts":counts,"total":sum(counts.values())}
 
 @app.post('/api/jobs/{id}/retry')
 def retry(id:int,request:Request):
@@ -339,6 +358,11 @@ def update_gemini(data:GeminiSettings):
 def check_gemini():
     return ai_settings.check()
 
+@app.post('/api/settings/gemini/generate-check')
+def test_gemini_generation():
+    from berja.gemini import check_generation
+    return check_generation()
+
 class GeminiModelRequest(BaseModel):
     key: str = Field(default="",max_length=200)
 
@@ -364,7 +388,7 @@ def reprocess_site(id:int,request:Request):
     with db() as conn:
         prior=conn.execute("""SELECT j.*,s.kind FROM import_jobs j JOIN catalog_sources s ON s.id=j.source_id
             WHERE j.id=%s FOR UPDATE OF s""",(id,)).fetchone()
-        if not prior or prior["kind"]!="website" or not prior["document_id"] or prior["status"] not in ("review","complete","duplicate"):
+        if not prior or prior["kind"]!="website" or not prior["document_id"] or prior["status"] not in ("review","complete","duplicate","failed"):
             raise HTTPException(409,"Нужен сохранённый снимок сайта.")
         if conn.execute("SELECT 1 FROM import_jobs WHERE source_id=%s AND status IN ('queued','processing')",(prior["source_id"],)).fetchone():
             raise HTTPException(409,"Источник уже в очереди.")

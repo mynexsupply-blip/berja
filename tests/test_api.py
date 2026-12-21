@@ -165,3 +165,45 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(len(pending),1)
         self.post(f"candidates/{pending[0]['id']}/review",{'decision':'reject'})
         self.assertEqual(self.client.put('/api/settings/import',json=cfg).status_code,200)
+
+    def test_results_diagnostics_and_generation_test(self):
+        from berja.gemini import GeminiProblem
+        supplier=self.post('catalog/suppliers',{'name':'Synthetic report supplier'})
+        source=self.post('sources/website',{'supplier_id':supplier['id'],'name':'Report site','url':'https://example.org/products'})
+        job=self.post(f"sources/{source['id']}/run",{})
+        pages=[(source['url'],b'<main>Excavator X100</main>')]
+        with patch('berja.worker.crawl',return_value=(pages,[],False)),patch('berja.worker.enabled',return_value=True),patch('berja.worker.enrich',side_effect=GeminiProblem("Quota",code="RESOURCE_EXHAUSTED",http_status=429,fatal=True)):
+            self.assertTrue(run_once())
+        result=self.client.get(f"/api/jobs/{job['id']}/results")
+        self.assertEqual(result.status_code,200)
+        d=result.json()
+        self.assertEqual(d['job']['report']['ai_errors'],1)
+        self.assertEqual(d['job']['report']['events'][0]['code'],'RESOURCE_EXHAUSTED')
+        self.assertEqual(d['job']['report']['events'][0]['http_status'],429)
+        self.assertIsNotNone(d['job']['document_id'])
+        self.assertEqual(d['total'],0)
+        # Heavy diagnostics are not replicated in the history list.
+        history=next(x for x in self.client.get('/api/jobs').json() if x['id']==job['id'])
+        self.assertNotIn('events',history['report'])
+        with patch('berja.gemini.check_generation',return_value={'ok':True,'message':'test'}):
+            self.assertEqual(self.post('settings/gemini/generate-check',{})['ok'],True)
+
+    def test_html_card_links_same_explicit_model_without_renaming(self):
+        from tests.test_catalog_diagnostics import LIST
+        supplier=self.post('catalog/suppliers',{'name':'Synthetic existing card supplier'})
+        brand=self.post('catalog/brands',{'name':'SANY'})
+        model=self.post('catalog/equipment_models',{'brand_id':brand['id'],'name':'X100'})
+        categories=self.client.get('/api/catalog/categories?limit=200').json()['rows']
+        cat=next(x for x in categories if x['name']=='Строительная спецтехника')
+        p=self.post('catalog/products',{'name':'Existing display name','category_id':cat['id'],'brand_id':brand['id'],'model_id':model['id']})
+        src=self.post('sources/website',{'supplier_id':supplier['id'],'name':'Synthetic card list','url':'https://www.sanyasia.uz/products'})
+        j=self.post(f"sources/{src['id']}/run",{})
+        with patch('berja.worker.crawl',return_value=([(src['url'],LIST)],[],False)),patch('berja.worker.enabled',return_value=False):
+            self.assertTrue(run_once())
+        result=self.client.get(f"/api/jobs/{j['id']}/results").json()
+        self.assertEqual(result['counts'],{'approved':2})
+        row=next(x for x in result['rows'] if x['payload']['model']=='X100')
+        self.assertEqual(row['product_id'],p['id'])
+        found=self.client.get('/api/catalog/products/'+str(p['id'])).json()
+        self.assertEqual(found['name'],'Existing display name')
+        self.assertEqual(found['attributes'],{'Мощность':'11 кВт'})

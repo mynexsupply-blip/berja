@@ -15,8 +15,13 @@ def eligibility(draft, category):
         return "Категория не подтверждена."
     if not brand or len(brand)>200 or len(brand)<2 or re.search(r"https?://|@|\d{5,}",brand,re.I):
         return "Нет явного производителя."
-    if raw.get("method") not in ("json-ld","gemini","table"):
+    if raw.get("method") not in ("json-ld","gemini","table","html-card"):
         return "Нет структурированного первоисточника."
+    if raw.get("method")=="html-card":
+        if raw.get("spec_conflicts"):
+            return "Характеристики списка и карточки различаются."
+        if not raw.get("brand_evidence") or not raw.get("product_url"):
+            return "Нет доказательства производителя или ссылки на карточку."
     kind=raw.get("identifier_kind","")
     has_code=kind in ("MPN","SKU") and plausible_code(identifier)
     # Only equipment's own model, never a part's compatible equipment.
@@ -85,7 +90,15 @@ def approve(conn, source, document_id, candidate_id, draft, category):
         return None,"Найдены неоднозначные или похожие товары."
     if unique:
         product=next(iter(unique.values()))
-        if (product["brand_id"]!=brand_id or exact(product["name"])!=exact(name)
+        # Catalogue card names may differ from an earlier CSV or another language.
+        # A unique explicit manufacturer+own-model match with the same category is
+        # stronger than display-name equality; leave the existing name untouched.
+        same_card_model=False
+        if raw.get("method")=="html-card" and model and product["model_id"]:
+            matched_model=conn.execute("SELECT name FROM equipment_models WHERE id=%s AND brand_id=%s",
+                (product["model_id"],brand_id)).fetchone()
+            same_card_model=bool(matched_model and exact(matched_model["name"])==exact(model))
+        if (product["brand_id"]!=brand_id or (exact(product["name"])!=exact(name) and not same_card_model)
                 or product["category_id"]!=cat["id"] or not product["active"]):
             return None,"Совпадение идентификатора конфликтует с карточкой товара."
         if model and product["model_id"]:
@@ -96,6 +109,8 @@ def approve(conn, source, document_id, candidate_id, draft, category):
         if any(k in existing_specs and exact(existing_specs[k])!=exact(v) for k,v in raw.get("specifications",{}).items()):
             return None,"Характеристики конфликтуют с существующей карточкой."
         product_id=product["id"]
+        # Existing facts are immutable to auto-import. Add only previously absent,
+        # source-backed attributes after all identity checks below.
         # Avoid adding an alternative manufacturer code without manual agreement.
         if identifier and kind=="MPN":
             existing=conn.execute("""SELECT normalized_value FROM product_identifiers
@@ -110,8 +125,14 @@ def approve(conn, source, document_id, candidate_id, draft, category):
             m=conn.execute("SELECT id FROM equipment_models WHERE brand_id=%s AND lower(name)=lower(%s)",(brand_id,model)).fetchone()
             model_id=m["id"] if m else write(conn,"equipment_models",{"brand_id":brand_id,"name":model},ACTOR)["id"]
         product=write(conn,"products",{"name":name,"category_id":cat["id"],"brand_id":brand_id,
-            "model_id":model_id,"attributes":raw.get("specifications",{})},ACTOR)
+            "model_id":model_id,"description":p.get("description",""),"attributes":raw.get("specifications",{})},ACTOR)
         product_id=product["id"]
+    if unique and raw.get("method")=="html-card":
+        extra={k:v for k,v in raw.get("specifications",{}).items() if k not in (product["attributes"] or {})}
+        if extra:
+            from berja.db import jsonb
+            conn.execute("UPDATE products SET attributes=%s || attributes WHERE id=%s",(jsonb(extra),product_id))
+            audit(conn,ACTOR,"update","products",product_id,{"fields":list(extra),"document_id":document_id})
     if identifier and kind=="MPN":
         conn.execute("""INSERT INTO product_identifiers(product_id,manufacturer_id,kind,raw_value,normalized_value,verified,document_id)
             VALUES(%s,%s,'MPN',%s,%s,false,%s) ON CONFLICT DO NOTHING""",(product_id,brand_id,identifier,norm,document_id))

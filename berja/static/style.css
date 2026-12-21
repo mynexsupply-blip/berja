@@ -33,3 +33,25 @@
 .import-warning{color:#93610b}
 .source-link{display:inline-block;color:#08776b;text-decoration:underline;margin:6px 0}
 @media(max-width:650px){.policy-categories,.policy-summary{grid-template-columns:1fr}.policy-panel .primary{justify-self:stretch}}
+
+/* Import details */
+.result-breadcrumb{margin-bottom:14px}
+.result-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0}
+.result-metric{padding:16px;border:1px solid var(--line);border-radius:12px;background:#fff}
+.result-metric strong{display:block;font-size:27px;margin-top:4px;color:#183a46;letter-spacing:-.7px}
+.result-metric.positive{background:#eef8f3}.result-metric.positive strong{color:#08765b}
+.result-metric.warning strong{color:#9b6818}
+.result-section{margin:18px 0}
+.diagnostics-list{display:grid;gap:11px;padding:16px}
+.diagnostic-card{padding:15px;border:1px solid #f1d0cc;border-left:4px solid #c4473d;background:#fff8f7;border-radius:10px;display:grid;gap:5px}
+.diagnostic-card.warning{border-color:#ecdcb6;border-left-color:#c38a25;background:#fffaf0}
+.diagnostic-card p{margin:0}.diagnostic-card a{overflow-wrap:anywhere}
+.result-actions{margin:16px 0}
+.result-products{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:16px}
+.result-product{border:1px solid var(--line);padding:16px;border-radius:12px;min-width:0;display:grid;gap:8px;align-content:start}
+.result-product h3{font-size:18px;margin:0;line-height:1.35}
+.result-product p{margin:0}.result-product details a{display:block;overflow-wrap:anywhere}
+.result-product summary{cursor:pointer;font-weight:600;color:var(--green);padding:8px 0}
+.spec-row{display:flex;justify-content:space-between;gap:12px;align-items:center;border-bottom:1px solid #e9eef0;padding:9px 0;overflow-wrap:anywhere}
+.result-pages td:first-child{white-space:normal;max-width:450px;overflow-wrap:anywhere}
+@media(max-width:850px){.result-metrics{grid-template-columns:repeat(2,1fr)}.result-products{grid-template-columns:1fr}}

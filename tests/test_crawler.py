@@ -15,5 +15,5 @@ def test_crawl_limits_and_robots(monkeypatch):
     monkeypatch.setattr(crawler.time,"sleep",lambda _:None)
     pages,errors,truncated=crawl("https://example.com/",max_pages=3)
     assert len(pages)==2
-    assert not errors
+    assert len(errors)==1 and errors[0]['code']=='ROBOTS_BLOCKED' and errors[0]['severity']=='warning'
     assert "https://example.com/private" not in calls
