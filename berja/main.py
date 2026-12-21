@@ -105,8 +105,19 @@ def listing(table:str,q:str=Query('',max_length=200),offset:int=Query(0,ge=0),li
     with db() as conn:
         condition=f"WHERE {column} ILIKE %s"
         pattern='%'+q.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
-        rows=conn.execute(f"SELECT * FROM {table} {condition} ORDER BY id DESC LIMIT %s OFFSET %s",(pattern,limit,offset)).fetchall()
-        total=conn.execute(f"SELECT count(*) AS n FROM {table} {condition}",(pattern,)).fetchone()['n']
+        args=[pattern]
+        normalized=normalize_identifier(q)
+        if table=='products' and q:
+            condition="""WHERE name ILIKE %s
+               OR EXISTS(SELECT 1 FROM brands b WHERE b.id=products.brand_id AND (b.name ILIKE %s OR b.aliases ILIKE %s))
+               OR EXISTS(SELECT 1 FROM equipment_models m WHERE m.id=products.model_id AND (m.name ILIKE %s OR m.aliases ILIKE %s))
+               OR EXISTS(SELECT 1 FROM product_identifiers i WHERE i.product_id=products.id AND (i.raw_value ILIKE %s OR (%s<>'' AND i.normalized_value LIKE %s)))"""
+            args=[pattern]*6+[normalized,'%'+normalized+'%']
+        elif table=='product_identifiers' and normalized:
+            condition+=" OR normalized_value LIKE %s"
+            args.append('%'+normalized+'%')
+        rows=conn.execute(f"SELECT * FROM {table} {condition} ORDER BY id DESC LIMIT %s OFFSET %s",(*args,limit,offset)).fetchall()
+        total=conn.execute(f"SELECT count(*) AS n FROM {table} {condition}",args).fetchone()['n']
     return {'rows':rows,'total':total}
 
 @app.get('/api/catalog/{table}/{id}')

@@ -38,6 +38,7 @@ async function inputFor(f,value){
  else{node=el("input");node.type=f.type==="ref"?"number":f.type}
  node.name=f.key;node.required=!!f.required;
  if(f.type==="checkbox"){node.checked=!!value}
+ else if(f.type==="select"){if(value!==undefined&&value!==null)node.value=value;else node.selectedIndex=0;}
  else if(f.type!=="file"){node.value=f.type==="json"?JSON.stringify(value??{},null,2):value??""}
  if(f.min!==undefined)node.min=f.min;if(f.max!==undefined)node.max=f.max;if(f.step)node.step=f.step;
  if(f.type==="file")node.accept=".xlsx,.xls,.csv,.pdf";
@@ -66,7 +67,7 @@ $("#close").onclick=$("#cancel").onclick=()=>dialog.close();
 function catalogEdit(key,row){let s=schema[key];return edit({title:row?"Изменить запись · "+row.id:"Добавить · "+s.singular,fields:s.fields,values:row||{},action:data=>api("catalog/"+key+(row?"/"+row.id:""),{method:row?"PUT":"POST",body:data})})}
 async function catalog(key,token){const s=schema[key],data=await api("catalog/"+key+"?q="+encodeURIComponent(query)+"&offset="+offset);if(token!==generation)return;
  heading(s.title,s.sub,button("+ Добавить",()=>catalogEdit(key),"primary"));const box=el("section",null,"surface"),bar=el("div",null,"surface-title"),search=el("input");search.placeholder="Поиск по названию или коду";search.value=query;
- const run=()=>{query=search.value;offset=0;render()};search.onkeydown=e=>{if(e.key==="Enter")run()};add(bar,search,button("Найти",run),el("span",data.total+" записей","muted"));box.append(bar);
+ const run=()=>{query=search.value;offset=0;render()};search.onkeydown=e=>{if(e.key==="Enter")run()};add(bar,search,button("Найти",run),el("span","Записей: "+data.total,"muted"));box.append(bar);
  const byKey=Object.fromEntries(s.fields.map(f=>[f.key,f]));let lookups={};
  for(const k of s.cols){if(byKey[k]?.type==="ref"){const t=byKey[k].table;lookups[k]=Object.fromEntries((await options(t)).map(r=>[r.id,r.name||r.raw_value]))}}
  if(token!==generation)return;

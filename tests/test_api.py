@@ -1,5 +1,6 @@
 import os
 import unittest
+from unittest.mock import patch
 from fastapi.testclient import TestClient
 from berja.main import app
 from berja.migrate import migrate
@@ -48,6 +49,8 @@ class DatabaseTests(unittest.TestCase):
         product=self.post('catalog/products',{'name':'Demo 1','category_id':cat['id'],'brand_id':brand['id'],'model_id':model['id']})
         self.post('catalog/product_identifiers',{'product_id':product['id'],'raw_value':'00-X1','kind':'OEM'})
         self.assertEqual(self.client.get('/api/catalog/product_identifiers?q=00-X1').json()['total'],1)
+        self.assertEqual(self.client.get('/api/catalog/products?q=00X1').json()['total'],1)
+        self.assertEqual(self.client.get('/api/catalog/products?q=X001').json()['total'],1)
         r=self.client.post('/api/import/upload',data={'supplier_id':supplier['id'],'name':'Synthetic catalog'},files={'file':('demo.csv',b'name;sku;price\nDemo 2;XX42;10\n','text/csv')})
         self.assertEqual(r.status_code,201,r.text)
         job=r.json()
@@ -65,3 +68,28 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT count(*) AS n FROM supplier_offers WHERE product_id=%s",(result['product_id'],)).fetchone()['n'],1)
         r=self.client.post('/api/import/upload',data={'supplier_id':supplier['id'],'name':'Synthetic catalog','source_id':job['source_id']},files={'file':('demo.csv',b'name;sku;price\nDemo 2;XX42;10\n','text/csv')})
         self.assertEqual(r.status_code,409)
+
+
+    def test_website_reimport_and_failed_job(self):
+        supplier=self.post('catalog/suppliers',{'name':'Synthetic web supplier'})
+        source=self.post('sources/website',{'supplier_id':supplier['id'],'name':'Synthetic site','url':'https://example.org/catalog'})
+        source_id=source['id']
+        first=self.post(f'sources/{source_id}/run',{})
+        self.assertEqual(self.client.post(f'/api/sources/{source_id}/run',json={}).status_code,409)
+        with patch('berja.worker.website_bytes',side_effect=OSError('secret should not be logged')):
+            self.assertTrue(run_once())
+        job=next(j for j in self.client.get('/api/jobs').json() if j['id']==first['id'])
+        self.assertEqual(job['status'],'failed')
+        self.assertNotIn('secret',job['error'])
+        self.post(f"jobs/{first['id']}/retry",{})
+        data=b'<script type="application/ld+json">{"@type":"Product","name":"Test Web Drill","mpn":"X0001"}</script>'
+        with patch('berja.worker.website_bytes',return_value=data):
+            self.assertTrue(run_once())
+            second=self.post(f'sources/{source_id}/run',{})
+            self.assertTrue(run_once())
+        rows=self.client.get('/api/candidates?job_id='+str(first['id'])).json()
+        self.assertEqual(rows[0]['payload']['identifier'],'X0001')
+        self.assertEqual(self.client.get('/api/jobs').json()[0]['status'],'duplicate')
+        self.post('candidates/'+str(rows[0]['id'])+'/review',{'decision':'reject'})
+        with db() as conn:
+            self.assertEqual(conn.execute('SELECT count(*) AS n FROM documents WHERE source_id=%s',(source_id,)).fetchone()['n'],1)
