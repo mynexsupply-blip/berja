@@ -21,12 +21,12 @@ def public(config):
 
 def save(key,model,enabled,clear=False):
     if not re.fullmatch(r"gemini-[a-zA-Z0-9.-]{1,100}",model):
-        raise ValueError("invalid model")
-    if key and not re.fullmatch(r"[A-Za-z0-9_-]{20,200}",key):
-        raise ValueError("invalid key")
+        raise ValueError("Некорректное название модели Gemini.")
+    if key and (not key.isascii() or any(ord(c)<33 or ord(c)>126 for c in key)):
+        raise ValueError("Ключ содержит пробелы или недопустимые символы.")
     config={"key":"" if clear else key or load()["key"],"model":model,"enabled":enabled and not clear}
     if config["enabled"] and not config["key"]:
-        raise ValueError("missing key")
+        raise ValueError("Введите API-ключ.")
     path=config_path()
     fd,name=tempfile.mkstemp(dir=path.parent)
     try:
@@ -55,3 +55,28 @@ def check():
         return {"ok":False,"message":"Google API вернул HTTP "+str(exc.code)+". Проверьте ключ, модель и доступ."}
     except Exception:
         return {"ok":False,"message":"Не удалось связаться с Google API."}
+
+def models(key=""):
+    key=key.strip() or load()["key"]
+    if not key or not key.isascii() or any(ord(c)<33 or ord(c)>126 for c in key):
+        return {"ok":False,"message":"Введите корректный API-ключ без пробелов.","models":[]}
+    from urllib.parse import urlencode
+    names=set()
+    token=""
+    try:
+        for _ in range(10):
+            query=urlencode({"pageSize":100,**({"pageToken":token} if token else {})})
+            req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models?"+query,headers={"x-goog-api-key":key})
+            with urllib.request.urlopen(req,timeout=10) as response:
+                data=json.loads(response.read(1048576))
+            for item in data.get("models",[]):
+                name=item.get("name","").removeprefix("models/")
+                if re.fullmatch(r"gemini-[a-zA-Z0-9.-]{1,100}",name) and "generateContent" in item.get("supportedGenerationMethods",[]):
+                    names.add(name)
+            token=data.get("nextPageToken","")
+            if not token: break
+        return {"ok":bool(names),"models":sorted(names),"message":"Модели получены." if names else "Нет доступных моделей генерации."}
+    except urllib.error.HTTPError as exc:
+        return {"ok":False,"models":[],"message":"Google API: HTTP "+str(exc.code)+". Проверьте ключ, регион и ограничения проекта."}
+    except Exception:
+        return {"ok":False,"models":[],"message":"Не удалось получить модели Google API."}

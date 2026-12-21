@@ -129,16 +129,18 @@ $("#menu").onclick=()=>$("#side").classList.toggle("open");window.addEventListen
 async function aiSettings(token){
  const data=await api("settings/gemini");if(token!==generation)return;
  heading("Искусственный интеллект","Подключение Google Gemini для анализа публичных каталогов");
- const card=el("section",null,"surface"),form=el("form"),status=el("p",data.configured?"Ключ сохранён · соединение ещё не проверено":"API-ключ не задан","muted");
+ const card=el("section",null,"surface ai-panel"),form=el("form",null,"ai-form"),status=el("p",data.configured?"Ключ сохранён · соединение ещё не проверено":"API-ключ не задан","muted");
  const key=el("input");key.type="password";key.autocomplete="new-password";key.placeholder=data.configured?"Оставьте пустым, чтобы сохранить текущий ключ":"Введите API-ключ";
- const model=el("input");model.value=data.model;model.required=true;
+ const model=el("input");model.value=data.model;model.required=true;model.setAttribute("list","gemini-models");const choices=el("datalist");choices.id="gemini-models";
  const enabled=el("input");enabled.type="checkbox";enabled.checked=data.enabled;
  const link=el("a","Получить API-ключ в Google AI Studio");link.href="https://aistudio.google.com/apikey";link.target="_blank";link.rel="noopener noreferrer";
  const message=el("p",null,"notice");message.setAttribute("role","status");
  const save=el("button","Сохранить настройки","primary");save.type="submit";
  const check=button("Проверить подключение",async()=>{check.disabled=true;try{const r=await api("settings/gemini/check",{method:"POST",body:{}});message.textContent=r.message}catch(e){message.textContent=e.message}finally{check.disabled=false}});
+ const reveal=button("Показать",()=>{key.type=key.type==="password"?"text":"password";reveal.textContent=key.type==="password"?"Показать":"Скрыть"});
+ const models=button("Загрузить модели / проверить ключ",async()=>{models.disabled=true;try{const r=await api("settings/gemini/models",{method:"POST",body:{key:key.value.trim()}});choices.replaceChildren();for(const name of r.models){const o=el("option");o.value=name;choices.append(o)}if(r.ok&&!r.models.includes(model.value))model.value=r.models[0];message.textContent=r.message}catch(e){message.textContent=e.message}finally{models.disabled=false}});
  const clear=button("Удалить ключ",async()=>{if(!confirm("Удалить сохранённый ключ и отключить Gemini?"))return;try{await api("settings/gemini",{method:"PUT",body:{key:"",model:model.value,enabled:false,clear:true}});render()}catch(e){message.textContent=e.message}});
  form.onsubmit=async e=>{e.preventDefault();save.disabled=true;try{await api("settings/gemini",{method:"PUT",body:{key:key.value.trim(),model:model.value.trim(),enabled:enabled.checked}});key.value="";notify("Настройки сохранены");render()}catch(e){message.textContent=e.message}finally{save.disabled=false}};
- add(form,add(el("label"),el("span","API-ключ"),key),link,add(el("label"),el("span","Модель Gemini"),model),add(el("label",null,"row"),enabled,el("span","Разрешить анализ публичных сайтов поставщиков")),el("p","Excel, PDF и коммерческие цены не отправляются. Проверка доступности модели не выполняет генерацию.","muted"),add(el("div",null,"row"),save,check,clear),message);
+ add(form,add(el("label"),el("span","API-ключ"),add(el("div",null,"ai-key"),key,reveal)),link,add(el("label"),el("span","Модель Gemini"),model,choices),models,add(el("label",null,"ai-toggle"),enabled,el("span","Разрешить анализ публичных сайтов поставщиков")),el("p","Excel, PDF и коммерческие цены не отправляются. Проверка доступности модели не выполняет генерацию.","muted"),add(el("div",null,"row"),save,check,clear),message);
  add(card,el("h2","Google Gemini"),status,form);workspace.append(card);
 }

@@ -331,9 +331,16 @@ def gemini_settings():
 def update_gemini(data:GeminiSettings):
     try:
         return ai_settings.save(data.key,data.model,data.enabled,data.clear)
-    except ValueError:
-        raise HTTPException(422,'Проверьте API-ключ и название модели.')
+    except ValueError as exc:
+        raise HTTPException(422,str(exc))
 
 @app.post('/api/settings/gemini/check')
 def check_gemini():
     return ai_settings.check()
+
+class GeminiModelRequest(BaseModel):
+    key: str = Field(default="",max_length=200)
+
+@app.post('/api/settings/gemini/models')
+def gemini_models(data:GeminiModelRequest):
+    return ai_settings.models(data.key)
