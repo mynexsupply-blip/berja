@@ -65,6 +65,7 @@ PDF извлекается через pypdf. Кандидат содержит �
 ## Обновление, резервная копия и секреты
 
 ```bash
+umask 022
 git pull --ff-only
 docker compose up -d --build
 docker compose ps
