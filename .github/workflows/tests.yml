@@ -34,5 +34,5 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt -r requirements-dev.txt
-      - run: python -m unittest discover -v
+      - run: python -m pytest -q
       - run: node --check berja/static/app.js

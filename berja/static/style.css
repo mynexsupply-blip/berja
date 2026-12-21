@@ -16,3 +16,20 @@
 .ai-form a{color:#08776b;text-decoration:underline}
 .ai-form .notice:empty{display:none}
 @media(max-width:600px){.ai-panel{padding:16px!important}.ai-key{flex-wrap:wrap}}
+
+/* Intelligent import rules */
+.policy-panel{max-width:1040px}
+.policy-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.policy-heading h2{margin:0}
+.policy-summary{display:grid;grid-template-columns:2fr 1fr;gap:16px;padding:18px;background:#f2f7f6;border:1px solid #dcebe7;border-radius:12px}
+.policy-panel h3{font-size:15px;margin:4px 0 0}
+.policy-categories{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.ai-form label.policy-category{display:flex;flex-direction:row;align-items:center;gap:10px;border:1px solid #dce5e9;border-radius:10px;padding:12px;font-weight:500;cursor:pointer;line-height:1.4}
+.policy-category:has(input:checked){border-color:#a8d7c8;background:#f0faf5}
+.policy-category input{width:17px;height:17px;flex:none;margin:0;align-self:center;accent-color:#0b8070}
+.policy-panel textarea{min-height:130px}
+.policy-panel .primary{justify-self:start}
+.job-report{white-space:normal;min-width:240px}.job-report .row{gap:5px}.job-report p{font-size:12px;margin:5px 0}
+.import-warning{color:#93610b}
+.source-link{display:inline-block;color:#08776b;text-decoration:underline;margin:6px 0}
+@media(max-width:650px){.policy-categories,.policy-summary{grid-template-columns:1fr}.policy-panel .primary{justify-self:stretch}}

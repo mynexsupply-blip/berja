@@ -8,6 +8,7 @@ import ssl
 import ipaddress
 import json
 import time
+import re
 
 from berja.importers import Draft, ImportProblem, cell
 
@@ -74,24 +75,33 @@ def fetch(url, types):
         conn.close()
 
 class Page(HTMLParser):
+    VOID={"area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr"}
+    OMIT={"script","style","nav","header","footer","aside","noscript","form","address","template"}
+    BLOCK_NOISE=re.compile(r"(?<![a-z])(?:navigation|navbar|menu|footer|breadcrumb|cookie-banner|social-links|contact-info|advertisement)(?![a-z])",re.I)
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.capture=False
-        self.ignore=0
+        self.stack=[]
         self.scripts=[]
         self.text=[]
     def handle_starttag(self,tag,attrs):
-        if tag=='script':
-            self.capture=dict(attrs).get('type','').lower()=='application/ld+json'
-            if self.capture: self.scripts.append('')
-        if tag in ('script','style'):
-            self.ignore+=1
+        attrs=dict(attrs)
+        if tag=="script":
+            self.capture=(attrs.get("type") or "").lower()=="application/ld+json"
+            if self.capture: self.scripts.append("")
+        hidden=(bool(self.stack and self.stack[-1][1]) or tag in self.OMIT
+                or attrs.get("aria-hidden")=="true" or "hidden" in attrs
+                or bool(self.BLOCK_NOISE.search(" ".join((attrs.get("class") or "",attrs.get("id") or "")))))
+        if tag not in self.VOID: self.stack.append((tag,hidden))
     def handle_endtag(self,tag):
-        if tag=='script': self.capture=False
-        if tag in ('script','style'): self.ignore=max(0,self.ignore-1)
+        if tag=="script": self.capture=False
+        for i in range(len(self.stack)-1,-1,-1):
+            if self.stack[i][0]==tag:
+                del self.stack[i:]
+                break
     def handle_data(self,data):
         if self.capture: self.scripts[-1]+=data
-        elif not self.ignore and data.strip(): self.text.append(data.strip())
+        elif not (self.stack and self.stack[-1][1]) and data.strip(): self.text.append(data.strip())
 
 def walk(data,depth=0):
     if depth>35: return
@@ -117,12 +127,19 @@ def page_drafts(raw):
             payload={k:cell(v) for k,v in {'name':d.get('name'),'brand':brand,'model':d.get('model'),'identifier':d.get('mpn') or d.get('sku'),'description':d.get('description')}.items() if isinstance(v,(str,int,float))}
             if payload.get('name'):
                 count+=1
-                yield Draft(f'JSON-LD Product {count}',payload.copy(),payload)
+                kind = 'MPN' if d.get('mpn') else 'SKU' if d.get('sku') else ''
+                specs = {}
+                properties = d.get('additionalProperty', [])
+                if isinstance(properties, list):
+                    for prop in properties[:30]:
+                        if isinstance(prop, dict) and isinstance(prop.get('name'), str) and isinstance(prop.get('value'), (str,int,float)):
+                            specs[cell(prop['name'])[:100]] = cell(prop['value'])[:250]
+                yield Draft(f'JSON-LD Product {count}',{**payload,"method":"json-ld","identifier_kind":kind,"specifications":specs,"category_hint":cell(d.get("category")) if isinstance(d.get("category"),str) else ""},payload)
     if not count:
         text=' '.join(p.text)
         if not text: raise ImportProblem('Страница без доступного текста. Нужен каталог или отдельный адаптер.')
-        for i in range(0,len(text),4000):
-            yield Draft(f'HTML фрагмент {i//4000+1}',{'text':text[i:i+4000]},{})
+        for i in range(0,len(text),3600):
+            yield Draft(f'HTML фрагмент {i//3600+1}',{'text':text[i:i+4000]},{})
 
 def website_bytes(url):
     u=public_url(url)

@@ -28,21 +28,23 @@ def discover(base, raw):
             u=public_url(url)
             if u.hostname!=origin or u.query: continue
             if re.search(r"\.(pdf|zip|jpg|png|gif|svg|xlsx?|docx?|mp4|webp|css|js)$",u.path,re.I): continue
-            if re.search(r"/(login|logout|cart|checkout|account|admin|search|privacy|contact|news|blog)(/|$)",u.path,re.I): continue
+            if re.search(r"/(login|logout|cart|checkout|account|admin|search|privacy|contact|contacts|about|news|blog|career|careers|press|support|novosti|kontakty)(/|$)",u.path,re.I): continue
             result.add(url)
         except (ValueError,ImportProblem): continue
     return sorted(result,key=lambda u:(not bool(re.search(r"product|catalog|equipment|machine|technic|katalog|texnika|продук|каталог",u,re.I)),u))
 
-def crawl(start, max_pages=20):
+def crawl(start, max_pages=100):
     u=public_url(start)
     root="https://"+u.netloc
     policy=fetch(root+"/robots.txt",("text/plain",))
     rp=RobotFileParser()
     rp.parse((policy or b"").decode("utf-8","replace").splitlines())
-    delay=max(1,rp.crawl_delay(AGENT) or 0)
-    rate=rp.request_rate(AGENT)
+    delay=max(1,rp.crawl_delay(AGENT) or rp.crawl_delay("*") or 0)
+    rate=rp.request_rate(AGENT) or rp.request_rate("*")
     if rate: delay=max(delay,rate.seconds/max(rate.requests,1))
     if delay>30: raise ImportProblem("Интервал robots.txt требует отдельного расписания.")
+    max_pages=max(1,min(100,max_pages))
+    total_bytes=0
     queue=deque([(start,0)])
     seen=set()
     pages=[]
@@ -61,6 +63,9 @@ def crawl(start, max_pages=20):
             if url==start: raise
             errors.append({"url":url,"error":type(exc).__name__})
             continue
+        total_bytes+=len(raw)
+        if total_bytes>32*1024*1024:
+            return pages,errors,True
         pages.append((url,raw))
         if depth<3:
             for link in discover(url,raw)[:100]:

@@ -104,31 +104,31 @@ async function overview(token){const d=await api("summary");if(token!==generatio
 async function sourceEdit(site,source=null){const f=[ref("supplier_id","Поставщик","suppliers",true),field("name","Название каталога","text",{required:true}),site?field("url","HTTPS адрес сайта или каталога","url",{required:true}):field("file","Файл каталога","file",{required:true})];return edit({title:site?"Добавить сайт":"Загрузка каталога",fields:f,values:source||{},label:site?"Добавить источник":"Загрузить",action:async d=>{if(site){const s=await api("sources/website",{method:"POST",body:d});await api("sources/"+s.id+"/run",{method:"POST",body:{}})}else{const form=new FormData();for(const [k,v] of Object.entries(d))form.append(k,v);if(source)form.append("source_id",source.id);await api("import/upload",{method:"POST",body:form})}location.hash="sources"}})}
 async function sources(token){const [rows,jobs]=await Promise.all([api("sources?offset="+offset),api("jobs?offset="+offset)]);if(token!==generation)return;
  heading("Каталоги и импорт","Источники данных, версии файлов и журнал обработки",add(el("div",null,"row"),button("+ Сайт",()=>sourceEdit(true)),button("+ Excel / PDF",()=>sourceEdit(false),"primary")));
- workspace.append(el("div","Excel, CSV и PDF загружаются в закрытую базу. Для сайта доступен обход до 20 публичных HTTPS-страниц одного домена. Новые сведения требуют подтверждения.","notice"));
+ workspace.append(el("div","Excel, CSV и PDF загружаются в закрытую базу. Сайты анализируются по правилам интеллектуального импорта. Проверенные товары добавляются автоматически в режиме auto; спорные — на проверку.","notice"));
  const card=el("section",null,"surface");card.append(add(el("div",null,"surface-title"),el("h2","Источники"),el("span",null,"spacer"),button("Обновить",render)));
  if(rows.length)card.append(table(["ID","Каталог","Поставщик","Формат","Состояние","Действия"],rows.map(r=>[r.id,r.name,r.supplier,r.kind.toUpperCase(),statusTag(r.last_status),r.kind==="website"?button("Собрать",async()=>{try{await api("sources/"+r.id+"/run",{method:"POST",body:{}});notify("Добавлено в очередь");render()}catch(e){notify(e.message)}}):button("Новая версия",()=>sourceEdit(false,r))])));else card.append(el("div","Добавьте первый источник.","empty"));workspace.append(card,el("h2","История импортов"));
- const hist=el("section",null,"surface");if(jobs.length)hist.append(table(["ID","Источник","Файл","Состояние","Кандидаты","Причина / действие"],jobs.map(j=>[j.id,j.source,j.filename||"Веб-страница",statusTag(j.status),j.candidates,j.status==="failed"?add(el("div",null,"row"),el("span",j.error),button("Повторить",async()=>{try{await api("jobs/"+j.id+"/retry",{method:"POST",body:{}});render()}catch(e){notify(e.message)}})):j.status==="review"?button("Проверить",()=>{location.hash="review/"+j.id}):j.error||"—"])));else hist.append(el("div","Импортов пока нет.","empty"));pageControls(hist,Math.max(rows.length,jobs.length));workspace.append(hist)
+ const hist=el("section",null,"surface");if(jobs.length)hist.append(table(["ID","Источник","Состояние","Результат","Действия"],jobs.map(j=>[j.id,j.source,jobStatus(j),jobReport(j),jobActions(j)])));else hist.append(el("div","Импортов пока нет.","empty"));pageControls(hist,Math.max(rows.length,jobs.length));workspace.append(hist)
 }
 let filter="pending";
 async function reviewEdit(r){
  const p=r.payload||{},intro=add(el("div",null,"notice"),el("strong",r.source+" · "+r.locator),el("pre",JSON.stringify(r.raw,null,2),"evidence"));
  const fields=[field("mode","Действие","select",{choices:[{value:"new",label:"Создать товар"},{value:"existing",label:"Привязать к существующему"}]}),ref("existing_product_id","ID существующего товара","products"),...schema.products.fields.map(f=>({...f,required:false})),field("identifier","Артикул"),field("identifier_kind","Тип артикула","select",{choices:["other","OEM","MPN","SKU"]}),field("price","Подтверждённая цена","number",{min:0,step:"0.0001"}),field("currency","Валюта")];
- const values={name:p.name||"",description:p.description||"",identifier:p.identifier||"",currency:p.currency||"",mode:"new"};
+ const values={name:p.name||"",description:p.description||"",attributes:r.raw.specifications||{},identifier:p.identifier||"",identifier_kind:r.raw.identifier_kind||"other",currency:p.currency||"",mode:"new"};
  return edit({title:"Проверка товарной записи",fields,values,intro,label:"Утвердить",action:async d=>{let product=null;if(d.mode==="new"){product={};for(const f of schema.products.fields)product[f.key]=d[f.key];if(!product.name||!product.category_id)throw Error("Укажите название и категорию.");}else if(!d.existing_product_id)throw Error("Выберите товар для привязки.");await api("candidates/"+r.id+"/review",{method:"POST",body:{decision:"approve",existing_product_id:d.mode==="existing"?d.existing_product_id:null,product,identifier:d.identifier,identifier_kind:d.identifier_kind,price:d.price,currency:d.currency}})}})
 }
 async function review(token){const job=location.hash.split("/")[1],rows=await api("candidates?status="+filter+"&offset="+offset+(job?"&job_id="+encodeURIComponent(job):""));if(token!==generation)return;
  heading("На проверке","Подтвердите товары, артикулы и связи с поставщиками",button("Обновить",render));const tabs=el("div",null,"tabs");
  for(const [k,l] of [["pending","Ожидают проверки"],["approved","Утверждены"],["rejected","Отклонены"]])tabs.append(button(l,()=>{filter=k;offset=0;render()},filter===k?"selected":""));if(job)tabs.append(button("Все импорты",()=>location.hash="review"));workspace.append(tabs);
  if(!rows.length)workspace.append(el("div","В этой группе нет кандидатов.","empty"));
- const cards=el("div",null,"cards");for(const r of rows){let p=r.payload||{},c=el("article",null,"card");add(c,add(el("div",null,"row"),statusTag(r.status),el("span","№ "+r.id,"muted")),el("h2",p.name||"Требуется извлечение товара"),el("p",r.source+" · "+r.locator,"muted"),el("p",[p.brand,p.model,p.identifier].filter(Boolean).join(" · ")),el("pre",JSON.stringify(r.raw,null,2),"evidence"));if(r.status==="pending")add(c,add(el("div",null,"row"),button("Проверить / утвердить",()=>reviewEdit(r),"primary"),button("Отклонить",async()=>{try{if(confirm("Отклонить эту запись?")){await api("candidates/"+r.id+"/review",{method:"POST",body:{decision:"reject"}});render()}}catch(e){notify(e.message)}},"danger")));cards.append(c)}workspace.append(cards);const bottom=el("div",null,"surface");pageControls(bottom,rows.length);workspace.append(bottom);
+ const cards=el("div",null,"cards");for(const r of rows){let p=r.payload||{},c=el("article",null,"card");add(c,add(el("div",null,"row"),statusTag(r.status),el("span","№ "+r.id,"muted")),el("h2",p.name||"Требуется извлечение товара"),el("p",r.source+" · "+r.locator,"muted"),el("p",[p.brand,p.model,p.identifier].filter(Boolean).join(" · ")),r.raw.category?tag(r.raw.category,"good"):null,r.raw.review_reason?el("p",r.raw.review_reason,"muted"):null,sourceLink(r.raw.url),el("pre",JSON.stringify(r.raw,null,2),"evidence"));if(r.status==="pending")add(c,add(el("div",null,"row"),button("Проверить / утвердить",()=>reviewEdit(r),"primary"),button("Отклонить",async()=>{try{if(confirm("Отклонить эту запись?")){await api("candidates/"+r.id+"/review",{method:"POST",body:{decision:"reject"}});render()}}catch(e){notify(e.message)}},"danger")));cards.append(c)}workspace.append(cards);const bottom=el("div",null,"surface");pageControls(bottom,rows.length);workspace.append(bottom);
 }
 const nav=$("#nav");for(const [key,icon,label] of sections){if(key==="products"||key==="suppliers"||key==="sources")nav.append(el("div",key==="products"?"Номенклатура":key==="suppliers"?"Партнёры":"Обогащение","navlabel"));const a=el("a");a.href="#"+key;a.dataset.key=key;add(a,el("i",icon),el("span",label));nav.append(a)}
 async function render(){const key=location.hash.slice(1).split("/")[0]||"overview",token=++generation;if(current!==key){current=key;offset=0;query=""}refCache={};document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("selected",a.dataset.key===key));$("#side").classList.remove("open");workspace.replaceChildren();try{if(schema[key])await catalog(key,token);else if(key==="sources")await sources(token);else if(key==="review")await review(token);else if(key==="ai")await aiSettings(token);else await overview(token)}catch(e){if(token===generation)workspace.append(el("div",e.message,"notice"))}}
 $("#menu").onclick=()=>$("#side").classList.toggle("open");window.addEventListener("hashchange",()=>{offset=0;render()});window.addEventListener("unhandledrejection",e=>{notify(e.reason.message);e.preventDefault()});render();
 
 async function aiSettings(token){
- const data=await api("settings/gemini");if(token!==generation)return;
- heading("Искусственный интеллект","Подключение Google Gemini для анализа публичных каталогов");
+ const data=await api("settings/gemini");const policy=await api("settings/import");if(token!==generation)return;
+ heading("Интеллектуальный импорт","Управление ассортиментом, фильтрацией и подключением Gemini");
  const card=el("section",null,"surface ai-panel"),form=el("form",null,"ai-form"),status=el("p",data.configured?"Ключ сохранён · соединение ещё не проверено":"API-ключ не задан","muted");
  const key=el("input");key.type="password";key.autocomplete="new-password";key.placeholder=data.configured?"Оставьте пустым, чтобы сохранить текущий ключ":"Введите API-ключ";
  const model=el("input");model.value=data.model;model.required=true;model.setAttribute("list","gemini-models");const choices=el("datalist");choices.id="gemini-models";
@@ -142,5 +142,51 @@ async function aiSettings(token){
  const clear=button("Удалить ключ",async()=>{if(!confirm("Удалить сохранённый ключ и отключить Gemini?"))return;try{await api("settings/gemini",{method:"PUT",body:{key:"",model:model.value,enabled:false,clear:true}});render()}catch(e){message.textContent=e.message}});
  form.onsubmit=async e=>{e.preventDefault();save.disabled=true;try{await api("settings/gemini",{method:"PUT",body:{key:key.value.trim(),model:model.value.trim(),enabled:enabled.checked}});key.value="";notify("Настройки сохранены");render()}catch(e){message.textContent=e.message}finally{save.disabled=false}};
  add(form,add(el("label"),el("span","API-ключ"),add(el("div",null,"ai-key"),key,reveal)),link,add(el("label"),el("span","Модель Gemini"),model,choices),models,add(el("label",null,"ai-toggle"),enabled,el("span","Разрешить анализ публичных сайтов поставщиков")),el("p","Excel, PDF и коммерческие цены не отправляются. Проверка доступности модели не выполняет генерацию.","muted"),add(el("div",null,"row"),save,check,clear),message);
- add(card,el("h2","Google Gemini"),status,form);workspace.append(card);
+ add(card,el("h2","Google Gemini"),status,form);workspace.append(importPolicyPanel(policy),card);
+}
+
+function sourceLink(url){
+ if(!url)return null;
+ try{const u=new URL(url);if(u.protocol!=="https:"||u.username||u.password)return null;const a=el("a","Открыть первоисточник","source-link");a.href=u.href;a.target="_blank";a.rel="noopener noreferrer";return a}catch{return null}
+}
+function jobReport(j){
+ const r=j.report||{}, box=el("div",null,"job-report");
+ if(!r.version){box.textContent=j.candidates+" кандидатов";return box}
+ add(box,add(el("div",null,"row"),tag("Авто: "+r.approved,"good"),tag("На проверку: "+r.pending,r.pending?"warn":""),tag("Отсеяно: "+r.filtered),tag("Дубли: "+r.duplicates)));
+ if(r.pages)add(box,el("p","Страниц: "+r.pages+" · AI-запросов: "+r.ai_requests,"muted"));
+ if(r.ai_skipped||r.ai_errors||r.page_errors||r.limit_reached||r.candidate_limit)add(box,el("p",[
+ r.ai_skipped?"Без AI: "+r.ai_skipped:null,r.ai_errors?"Ошибки AI: "+r.ai_errors:null,r.page_errors?"Ошибки страниц: "+r.page_errors:null,
+ r.limit_reached||r.candidate_limit?"Достигнут лимит обхода/кандидатов":null].filter(Boolean).join(" · "),"import-warning"));
+ if(r.duplicate_of)add(box,el("p","Снимок уже обработан в импорте №"+r.duplicate_of,"muted"));
+ return box;
+}
+function jobActions(j){
+ const box=el("div",null,"row");
+ if(j.status==="failed")add(box,el("span",j.error,"break"),button("Повторить",async()=>{try{await api("jobs/"+j.id+"/retry",{method:"POST",body:{}});render()}catch(e){notify(e.message)}}));
+ if(j.status==="review")add(box,button("Проверить",()=>{filter="pending";location.hash="review/"+j.id}));
+ if(j.report?.approved)add(box,button("Утверждены",()=>{filter="approved";location.hash="review/"+j.id}));
+ if(j.kind==="website"&&j.document_id&&["review","complete","duplicate"].includes(j.status))add(box,button("Обработать снимок",async()=>{try{await api("jobs/"+j.id+"/reprocess",{method:"POST",body:{}});notify("Снимок добавлен в очередь");render()}catch(e){notify(e.message)}}));
+ return box;
+}
+function importPolicyPanel(data){
+ const card=el("section",null,"surface ai-panel policy-panel"), form=el("form",null,"ai-form");
+ const metrics=el("div",null,"policy-summary");
+ const mode=el("select");for(const [value,label] of [["auto","Автоматический (auto)"],["manual","Ручное подтверждение"]]){const o=el("option",label);o.value=value;mode.append(o)}mode.value=data.mode;
+ const pages=el("input");pages.type="number";pages.min=1;pages.max=100;pages.required=true;pages.value=data.max_pages;
+ add(metrics,add(el("label"),el("span","Режим утверждения"),mode),add(el("label"),el("span","Лимит страниц на сайт"),pages));
+ const categories=el("div",null,"policy-categories"),checks=[];
+ for(const name of data.available_categories){const check=el("input");check.type="checkbox";check.checked=data.categories.includes(name);checks.push([name,check]);add(categories,add(el("label",null,"policy-category"),check,el("span",name)))}
+ const prompt=el("textarea");prompt.value=data.instruction;prompt.maxLength=4000;prompt.required=true;prompt.rows=6;
+ const status=el("p",null,"notice");status.setAttribute("role","status");
+ const save=el("button","Сохранить правила","primary");save.type="submit";
+ form.onsubmit=async e=>{e.preventDefault();const selected=checks.filter(([,c])=>c.checked).map(([name])=>name);if(!selected.length){status.textContent="Выберите хотя бы одну категорию.";return}save.disabled=true;try{await api("settings/import",{method:"PUT",body:{mode:mode.value,max_pages:Number(pages.value),categories:selected,instruction:prompt.value}});status.textContent="Правила сохранены. Применяются к следующим запускам импорта.";notify("Настройки сохранены")}catch(e){status.textContent=e.message}finally{save.disabled=false}};
+ add(form,metrics,el("h3","Товарные направления"),categories,add(el("label"),el("span","Инструкция AI"),prompt),el("div","Защита включена: первоисточник обязателен, неподтверждённые данные и конфликты не утверждаются, цены не перезаписываются. Excel и PDF не отправляются в Gemini.","notice"),save,status);
+ add(card,add(el("div",null,"policy-heading"),el("h2","Правила импорта"),tag("Проверка источников","good")),el("p","Настройте, какие товары BERJA должен извлекать и добавлять в справочник.","muted"),form);
+ return card;
+}
+
+function jobStatus(j){
+ const r=j.report||{};
+ if(j.status==="complete"&&(r.ai_skipped||r.ai_errors||r.page_errors||r.limit_reached||r.candidate_limit))return tag("Частично обработан","warn");
+ return statusTag(j.status);
 }

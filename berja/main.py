@@ -16,6 +16,7 @@ from berja.catalog import TABLES,write,audit,Product
 from berja.importers import MAX_BYTES,normalize_identifier,ImportProblem
 from berja.webimport import public_url
 from berja import ai_settings
+from berja.import_policy import ImportPolicy, CATEGORIES, load_policy, save_policy
 
 STATIC=Path(__file__).parent/'static'
 app=FastAPI(title='BERJA',docs_url=None,redoc_url=None,openapi_url=None)
@@ -241,7 +242,7 @@ def upload(request:Request,supplier_id:int=Form(...,gt=0),name:str=Form(...,min_
 @app.get('/api/jobs')
 def jobs(offset:int=Query(0,ge=0)):
     with db() as conn:
-        return conn.execute("""SELECT j.*,s.name AS source,d.filename,
+        return conn.execute("""SELECT j.*,s.name AS source,s.kind,d.filename,
           (SELECT count(*) FROM import_candidates c WHERE c.job_id=j.id) AS candidates
           FROM import_jobs j JOIN catalog_sources s ON s.id=j.source_id
           LEFT JOIN documents d ON d.id=j.document_id ORDER BY j.id DESC LIMIT 100 OFFSET %s""",(offset,)).fetchall()
@@ -344,3 +345,30 @@ class GeminiModelRequest(BaseModel):
 @app.post('/api/settings/gemini/models')
 def gemini_models(data:GeminiModelRequest):
     return ai_settings.models(data.key)
+
+# Settings live in PostgreSQL; no API keys or supplier content in Git.
+@app.get('/api/settings/import')
+def get_import_policy():
+    with db() as conn:
+        return {**load_policy(conn).model_dump(),"available_categories":CATEGORIES}
+
+@app.put('/api/settings/import')
+def update_import_policy(data:ImportPolicy,request:Request):
+    with db() as conn:
+        save_policy(conn,data)
+        audit(conn,request.state.actor,"update","import_policy",1,{"mode":data.mode,"max_pages":data.max_pages})
+        return {**data.model_dump(),"available_categories":CATEGORIES}
+
+@app.post('/api/jobs/{id}/reprocess')
+def reprocess_site(id:int,request:Request):
+    with db() as conn:
+        prior=conn.execute("""SELECT j.*,s.kind FROM import_jobs j JOIN catalog_sources s ON s.id=j.source_id
+            WHERE j.id=%s FOR UPDATE OF s""",(id,)).fetchone()
+        if not prior or prior["kind"]!="website" or not prior["document_id"] or prior["status"] not in ("review","complete","duplicate"):
+            raise HTTPException(409,"Нужен сохранённый снимок сайта.")
+        if conn.execute("SELECT 1 FROM import_jobs WHERE source_id=%s AND status IN ('queued','processing')",(prior["source_id"],)).fetchone():
+            raise HTTPException(409,"Источник уже в очереди.")
+        new=conn.execute("INSERT INTO import_jobs(source_id,document_id) VALUES(%s,%s) RETURNING id",
+            (prior["source_id"],prior["document_id"])).fetchone()
+        audit(conn,request.state.actor,"reprocess","import_jobs",new["id"],{"prior_job":id})
+        return new

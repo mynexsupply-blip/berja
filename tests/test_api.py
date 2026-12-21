@@ -76,14 +76,14 @@ class DatabaseTests(unittest.TestCase):
         source_id=source['id']
         first=self.post(f'sources/{source_id}/run',{})
         self.assertEqual(self.client.post(f'/api/sources/{source_id}/run',json={}).status_code,409)
-        with patch('berja.worker.website_bytes',side_effect=OSError('secret should not be logged')):
+        with patch('berja.worker.crawl',side_effect=OSError('secret should not be logged')):
             self.assertTrue(run_once())
         job=next(j for j in self.client.get('/api/jobs').json() if j['id']==first['id'])
         self.assertEqual(job['status'],'failed')
         self.assertNotIn('secret',job['error'])
         self.post(f"jobs/{first['id']}/retry",{})
-        data=b'<script type="application/ld+json">{"@type":"Product","name":"Test Web Drill","mpn":"X0001"}</script>'
-        with patch('berja.worker.website_bytes',return_value=data):
+        data=b'<script type="application/ld+json">{"@type":"Product","name":"Test Web Excavator","mpn":"X0001"}</script>'
+        with patch('berja.worker.crawl',return_value=([(source['url'],data)],[],False)):
             self.assertTrue(run_once())
             second=self.post(f'sources/{source_id}/run',{})
             self.assertTrue(run_once())
@@ -93,3 +93,75 @@ class DatabaseTests(unittest.TestCase):
         self.post('candidates/'+str(rows[0]['id'])+'/review',{'decision':'reject'})
         with db() as conn:
             self.assertEqual(conn.execute('SELECT count(*) AS n FROM documents WHERE source_id=%s',(source_id,)).fetchone()['n'],1)
+
+    def test_intelligent_import_settings_auto_and_conflicts(self):
+        cfg=self.client.get('/api/settings/import').json()
+        self.assertEqual(cfg['mode'],'auto')
+        self.assertEqual(cfg['max_pages'],100)
+        self.assertEqual(len(cfg['categories']),10)
+        self.assertEqual(self.client.put('/api/settings/import',json={'max_pages':101}).status_code,422)
+        self.assertEqual(self.client.put('/api/settings/import',json={'categories':['Unknown']}).status_code,422)
+        supplier=self.post('catalog/suppliers',{'name':'Synthetic smart supplier'})
+        source=self.post('sources/website',{'supplier_id':supplier['id'],'name':'Smart demo','url':'https://example.org/catalog'})
+        url=source['url']; sid=source['id']
+        product=b'<script type="application/ld+json">{"@type":"Product","name":"Demo M100 excavator","brand":{"name":"Demo Heavy"},"model":"M100","mpn":"P-100","additionalProperty":[{"name":"Power","value":"100 kW"}]}</script>'
+        noise=b'<nav>Excavator M99</nav><footer>Contact us</footer><main>Company history</main>'
+        pages=[(url,product),(url+'/same',product),(url+'/about',noise)]
+        job=self.post(f'sources/{sid}/run',{})
+        with patch('berja.worker.crawl',return_value=(pages,[],False)) as crawl,patch('berja.worker.enabled',return_value=False):
+            self.assertTrue(run_once())
+            crawl.assert_called_with(url,max_pages=100)
+        current=next(j for j in self.client.get('/api/jobs').json() if j['id']==job['id'])
+        self.assertEqual(current['status'],'complete')
+        self.assertEqual(current['report']['approved'],1)
+        self.assertEqual(current['report']['duplicates'],1)
+        self.assertEqual(current['report']['filtered'],1)
+        approved=self.client.get(f"/api/candidates?job_id={job['id']}&status=approved").json()
+        self.assertEqual(approved[0]['raw']['url'],url)
+        pid=approved[0]['product_id']
+        with db() as conn:
+            p=conn.execute("SELECT * FROM products WHERE id=%s",(pid,)).fetchone()
+            self.assertEqual(p['attributes'],{'Power':'100 kW'})
+            self.assertIsNotNone(p['model_id'])
+            offer=conn.execute("SELECT id FROM supplier_offers WHERE product_id=%s",(pid,)).fetchone()
+            conn.execute("UPDATE supplier_offers SET price=123,currency='USD' WHERE id=%s",(offer['id'],))
+        # Same snapshot can be reprocessed safely; no duplicate product or price overwrite.
+        again=self.post(f"jobs/{job['id']}/reprocess",{})
+        with patch('berja.worker.crawl') as crawler,patch('berja.worker.enabled',return_value=False):
+            self.assertTrue(run_once())
+            crawler.assert_not_called()
+        rows=self.client.get(f"/api/candidates?job_id={again['id']}&status=approved").json()
+        self.assertEqual(rows[0]['product_id'],pid)
+        with db() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM products WHERE name='Demo M100 excavator'").fetchone()['n'],1)
+            self.assertEqual(conn.execute("SELECT price FROM supplier_offers WHERE id=%s",(offer['id'],)).fetchone()['price'],123)
+        # Conflicting manufacturer number must not create a new product.
+        conflict=self.post(f'sources/{sid}/run',{})
+        wrong=product.replace(b'Demo M100 excavator',b'Demo M200 excavator').replace(b'"model":"M100"',b'"model":"M200"')
+        with patch('berja.worker.crawl',return_value=([(url,wrong)],[],False)),patch('berja.worker.enabled',return_value=False):
+            self.assertTrue(run_once())
+        pending=self.client.get(f"/api/candidates?job_id={conflict['id']}").json()
+        self.assertEqual(len(pending),1)
+        self.assertIn('конфликт',pending[0]['raw']['review_reason'].lower())
+        self.post(f"candidates/{pending[0]['id']}/review",{'decision':'reject'})
+        # Private Excel/CSV with explicit columns uses local parser, not Gemini.
+        r=self.client.post('/api/import/upload',data={'supplier_id':supplier['id'],'name':'Local parts'},
+            files={'file':('parts.csv',b'name;brand;mpn;price\nHydraulic pump;Demo Heavy;PU-987;90\n','text/csv')})
+        self.assertEqual(r.status_code,201)
+        with patch('berja.worker.enrich') as ai:
+            self.assertTrue(run_once())
+            ai.assert_not_called()
+        local=self.client.get(f"/api/candidates?job_id={r.json()['id']}&status=approved").json()
+        self.assertEqual(len(local),1)
+        with db() as conn:
+            self.assertIsNone(conn.execute("SELECT price FROM supplier_offers WHERE product_id=%s",(local[0]['product_id'],)).fetchone()['price'])
+        # Manual switch saved and visible. It must stop automatic approval.
+        cfg.pop('available_categories')
+        self.assertEqual(self.client.put('/api/settings/import',json={**cfg,'mode':'manual','max_pages':5}).status_code,200)
+        manual=self.post(f"jobs/{job['id']}/reprocess",{})
+        with patch('berja.worker.enabled',return_value=False):
+            self.assertTrue(run_once())
+        pending=self.client.get(f"/api/candidates?job_id={manual['id']}").json()
+        self.assertEqual(len(pending),1)
+        self.post(f"candidates/{pending[0]['id']}/review",{'decision':'reject'})
+        self.assertEqual(self.client.put('/api/settings/import',json=cfg).status_code,200)
