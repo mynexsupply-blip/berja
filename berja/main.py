@@ -172,8 +172,49 @@ def dictionary_preview(data:TenderPreview):
 @app.get('/api/tender-sources')
 def tender_sources():
     with db() as conn:
-        return conn.execute("""SELECT s.*, (SELECT count(*) FROM tenders t WHERE t.source_id=s.id) AS tender_count
-            FROM tender_sources s ORDER BY region,name""").fetchall()
+        return conn.execute("""SELECT s.*, (SELECT count(*) FROM tenders t WHERE t.source_id=s.id) AS tender_count,
+            j.id AS job_id,j.status AS job_status,j.finished_at,j.error,j.report
+            FROM tender_sources s LEFT JOIN LATERAL (
+              SELECT * FROM tender_jobs WHERE source_id=s.id ORDER BY id DESC LIMIT 1
+            ) j ON true ORDER BY region,name""").fetchall()
+
+class TenderSchedule(BaseModel):
+    enabled:bool
+
+@app.put('/api/tender-sources/{source_id}/schedule')
+def tender_schedule(source_id:int,data:TenderSchedule,request:Request):
+    from berja.tender_collection import ADAPTERS
+    with db() as conn:
+        source=conn.execute("SELECT * FROM tender_sources WHERE id=%s FOR UPDATE",(source_id,)).fetchone()
+        if not source: raise HTTPException(404,'Площадка не найдена.')
+        if source['adapter'] not in ADAPTERS: raise HTTPException(409,'Адаптер площадки ещё не реализован.')
+        # Re-saving unchanged settings must not move the next run.
+        row=conn.execute("""UPDATE tender_sources SET enabled=%s,
+            next_run_at=CASE WHEN NOT %s THEN NULL WHEN NOT enabled OR next_run_at IS NULL THEN now()
+              ELSE next_run_at END WHERE id=%s RETURNING *""",
+            (data.enabled,data.enabled,source_id)).fetchone()
+        audit(conn,request.state.actor,'schedule','tender_sources',source_id,{'enabled':data.enabled})
+        return row
+
+@app.post('/api/tender-sources/{source_id}/run',status_code=201)
+def tender_run(source_id:int,request:Request):
+    from berja.tender_collection import ADAPTERS,queue
+    with db() as conn:
+        source=conn.execute("SELECT * FROM tender_sources WHERE id=%s FOR UPDATE",(source_id,)).fetchone()
+        if not source: raise HTTPException(404,'Площадка не найдена.')
+        if source['adapter'] not in ADAPTERS: raise HTTPException(409,'Адаптер площадки ещё не реализован.')
+        job=queue(conn,source_id)
+        if not job: raise HTTPException(409,'Сбор уже находится в очереди или выполняется.')
+        if source['enabled']:
+            conn.execute("UPDATE tender_sources SET next_run_at=now()+interval '24 hours' WHERE id=%s",(source_id,))
+        audit(conn,request.state.actor,'queue','tender_sources',source_id,{'job_id':job['id']})
+        return job
+
+@app.get('/api/tender-jobs')
+def tender_jobs():
+    with db() as conn:
+        return conn.execute("""SELECT j.*,s.name AS source FROM tender_jobs j
+            JOIN tender_sources s ON s.id=j.source_id ORDER BY j.id DESC LIMIT 50""").fetchall()
 
 class TenderInput(BaseModel):
     source_id:int=Field(gt=0)
@@ -187,7 +228,7 @@ class TenderInput(BaseModel):
 def tender_upsert(data:TenderInput,request:Request):
     public_url(data.url)
     with db() as conn:
-        if not conn.execute("SELECT 1 FROM tender_sources WHERE id=%s",(data.source_id,)).fetchone():
+        if not conn.execute("SELECT 1 FROM tender_sources WHERE id=%s FOR UPDATE",(data.source_id,)).fetchone():
             raise HTTPException(404,'Площадка не найдена.')
         row=conn.execute("""INSERT INTO tenders(source_id,external_id,title,description,url,buyer)
             VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(source_id,external_id) DO UPDATE SET
@@ -197,11 +238,16 @@ def tender_upsert(data:TenderInput,request:Request):
         return row
 
 @app.get('/api/tenders')
-def tender_list(offset:int=Query(0,ge=0)):
+def tender_list(offset:int=Query(0,ge=0),scope:Literal['all','open']='all',q:str=Query('',max_length=200)):
     from berja.search_dictionary import vocabulary,match
+    pattern='%'+q.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
     with db() as conn:
         rows=conn.execute("""SELECT t.*,s.name AS source FROM tenders t JOIN tender_sources s ON s.id=t.source_id
-            ORDER BY t.updated_at DESC,t.id DESC LIMIT 100 OFFSET %s""",(offset,)).fetchall()
+            WHERE (%s='all' OR (lower(t.notice_status) IN ('published','revised')
+                AND t.deadline_on >= (now() AT TIME ZONE 'Asia/Tashkent')::date))
+            AND (t.title ILIKE %s OR t.buyer ILIKE %s OR t.reference_no ILIKE %s OR t.external_id ILIKE %s)
+            ORDER BY t.published_on DESC NULLS LAST,t.updated_at DESC,t.id DESC LIMIT 100 OFFSET %s""",
+            (scope,pattern,pattern,pattern,pattern,offset)).fetchall()
         terms=vocabulary(conn)
     for row in rows:
         hits=match(row['title']+' '+row['description'],terms)

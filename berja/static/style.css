@@ -55,3 +55,13 @@
 .spec-row{display:flex;justify-content:space-between;gap:12px;align-items:center;border-bottom:1px solid #e9eef0;padding:9px 0;overflow-wrap:anywhere}
 .result-pages td:first-child{white-space:normal;max-width:450px;overflow-wrap:anywhere}
 @media(max-width:850px){.result-metrics{grid-template-columns:repeat(2,1fr)}.result-products{grid-template-columns:1fr}}
+
+/* Tender collector: readable status, compact actions and errors without raw payloads. */
+.tender-job,.tender-action{display:flex;flex-direction:column;align-items:flex-start;gap:.4rem;min-width:145px}
+.tender-job small,.tender-action small,.result-section td small{display:block;line-height:1.45;margin-top:3px;overflow-wrap:anywhere}
+.tender-error{color:#a12626}
+.result-section .row select{min-width:180px}
+.tender-job,.tender-title{white-space:normal;overflow-wrap:anywhere}
+.tender-title{min-width:240px;max-width:350px}
+.tender-filter input{flex:1;min-width:220px}
+.tender-filter select{width:auto}

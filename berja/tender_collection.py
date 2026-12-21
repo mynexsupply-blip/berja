@@ -1,0 +1,273 @@
+"""Official World Bank notice API and durable, opt-in collection queue."""
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+import json
+import re
+import time
+from urllib.parse import urlencode
+
+from berja.catalog import audit
+from berja.db import db, jsonb
+from berja.diagnostics import DiagnosticProblem, event
+from berja.webimport import fetch
+
+API = "https://search.worldbank.org/api/procnotices"
+DETAIL = "https://projects.worldbank.org/en/projects-operations/procurement-detail/"
+FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_name,"
+          "bid_reference_no,bid_description,contact_organization,submission_deadline_date,"
+          "submission_deadline_time,noticedate")
+PAGE_SIZE = 1000
+MAX_PAGES = 20
+MAX_SECONDS = 240
+ADAPTERS = {"world_bank"}
+ACTIVE_STATUSES = {"published", "revised"}
+NOTICE_TYPES = {"invitation for bids", "request for bids", "request for quotations",
+                "request for expression of interest", "request for expressions of interest",
+                "general procurement notice", "invitation for prequalification",
+                "specific procurement notice", "request for proposals",
+                "invitation for initial selection", "request for information"}
+MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
+
+
+def problem(code, message, advice="Проверьте доступность официального API и повторите сбор."):
+    return DiagnosticProblem(message, stage="tender_source", code=code, advice=advice)
+
+
+def today_uz():
+    return datetime.now(ZoneInfo("Asia/Tashkent")).date()
+
+
+def clean(value, limit):
+    return " ".join(value.replace("\x00", "").split())[:limit] if isinstance(value, str) else ""
+
+
+def source_date(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        if re.fullmatch(r"\d{2}-[A-Za-z]{3}-\d{4}", value):
+            day, month, year = value.split("-")
+            return date(int(year), MONTHS[month.title()], int(day))
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?", value):
+            return date.fromisoformat(value[:10])
+    except (ValueError, KeyError):
+        pass
+    return None
+
+
+def parse_notice(raw):
+    if not isinstance(raw, dict):
+        raise ValueError("record")
+    ident = clean(raw.get("id"), 250)
+    title = clean(raw.get("bid_description"), 1000)
+    if not re.fullmatch(r"OP[0-9]{1,20}", ident):
+        raise ValueError("NO_ID")
+    if not title:
+        raise ValueError("NO_TITLE")
+    if clean(raw.get("project_ctry_name"), 100).casefold() != "uzbekistan":
+        raise problem("COUNTRY_FILTER", "API вернул запись не из Узбекистана. Сбор остановлен.")
+    typ = clean(raw.get("notice_type"), 150)
+    status = clean(raw.get("notice_status"), 100)
+    if not typ or not status:
+        raise ValueError("NO_STATUS_OR_TYPE")
+    deadline = source_date(raw.get("submission_deadline_date"))
+    # API gives local time, not a time zone. Never invent a UTC deadline.
+    local_time = clean(raw.get("submission_deadline_time"), 20)
+    if not deadline or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", local_time):
+        local_time = ""
+    return dict(external_id=ident, title=title, url=DETAIL+ident,
+                buyer=clean(raw.get("contact_organization"), 500),
+                reference_no=clean(raw.get("bid_reference_no"), 250),
+                project_name=clean(raw.get("project_name"), 500),
+                notice_type=typ, notice_status=status,
+                published_on=source_date(raw.get("noticedate")),
+                deadline_on=deadline, deadline_local_time=local_time)
+
+
+def read_page(offset):
+    url = API + "?" + urlencode({"format":"json", "project_ctry_name":"Uzbekistan",
+                                 "rows":PAGE_SIZE, "os":offset, "srt":"id", "order":"desc", "fl":FIELDS})
+    try:
+        raw = fetch(url, ("application/json", "text/plain"))
+        if raw is None:
+            raise DiagnosticProblem("API вернул HTTP 404.", stage="tender_source", code="HTTP_404", http_status=404, advice="Проверьте актуальный адрес API.")
+        data = json.loads(raw)
+        records = data["procnotices"]
+        total = int(data["total"])
+        if (not isinstance(records, list) or total < 0 or int(data["os"]) != offset
+                or len(records) > PAGE_SIZE or offset+len(records) > total
+                or (offset < total and not records)):
+            raise ValueError("pagination")
+    except (ValueError, TypeError, KeyError, UnicodeError) as exc:
+        # DiagnosticProblem subclasses ImportProblem (ValueError in some versions).
+        if isinstance(exc, DiagnosticProblem):
+            raise
+        raise problem("API_FORMAT", "API вернул некорректный JSON или данные пагинации.") from None
+    return total, records
+
+
+def invalid(report, reason):
+    report["invalid"] += 1
+    reasons=report["invalid_reasons"]
+    reasons[reason]=reasons.get(reason,0)+1
+
+
+def collect_world_bank(report, *, page_reader=None, now=None):
+    """Scan the full country result set with an explicit stable ID sort."""
+    reader = page_reader or read_page
+    cutoff = (now or today_uz()) - timedelta(days=90)
+    result = {}
+    seen = set()
+    offset = 0
+    expected_total = None
+    previous_id = None
+    start = time.monotonic()
+    for _ in range(MAX_PAGES):
+        if time.monotonic()-start > MAX_SECONDS:
+            raise problem("TIME_LIMIT", "Достигнут лимит времени сбора.")
+        total, records = reader(offset)
+        if expected_total is None:
+            expected_total = total
+            report["source_total"] = total
+        if total != expected_total:
+            raise problem("PAGINATION_CHANGED", "Количество записей изменилось во время сбора.")
+        report["pages"] += 1
+        for raw in records:
+            report["received"] += 1
+            # Validate country and pagination order even for excluded award records.
+            if not isinstance(raw, dict):
+                invalid(report,"BAD_RECORD")
+                continue
+            if clean(raw.get("project_ctry_name"),100).casefold() != "uzbekistan":
+                raise problem("COUNTRY_FILTER","API вернул запись не из Узбекистана. Сбор остановлен.")
+            raw_id = clean(raw.get("id"),250)
+            if re.fullmatch(r"OP[0-9]{1,20}",raw_id):
+                if previous_id is not None and raw_id > previous_id:
+                    report["partial"] = True
+                previous_id = raw_id
+                if raw_id in seen:
+                    report["duplicates"] += 1
+                    continue
+                seen.add(raw_id)
+            typ = clean(raw.get("notice_type"),150).casefold()
+            if typ and typ not in NOTICE_TYPES:
+                report["excluded"] += 1
+                continue
+            try:
+                row = parse_notice(raw)
+            except ValueError as exc:
+                if isinstance(exc, DiagnosticProblem):
+                    raise
+                reason=str(exc)
+                invalid(report,reason if reason in {"NO_ID","NO_TITLE","NO_STATUS_OR_TYPE"} else "BAD_RECORD")
+                continue
+            ident = row["external_id"]
+            # Keep recent/current actionable notices; retain closed status updates for existing rows.
+            recent = any(d and d >= cutoff for d in (row["published_on"], row["deadline_on"]))
+            row["track"] = recent and row["notice_status"].casefold() in ACTIVE_STATUSES
+            if not row["track"]:
+                report["excluded"] += 1
+            result[ident] = row
+        offset += len(records)
+        if offset >= total:
+            if report["duplicates"] or report["invalid"]:
+                report["partial"] = True
+            if report["partial"]:
+                event(report,problem("INCOMPLETE_COVERAGE","API содержал повторяющиеся, неполные или несортированные записи; охват не гарантирован.",
+                                     "Допустимые записи сохранены. Повторите сбор позже."),API,severity="warning")
+            return list(result.values())
+        time.sleep(0.15)
+    raise problem("PAGE_LIMIT", "Достигнут лимит страниц. Неполный обход не записан.")
+
+
+def new_report():
+    return {**dict.fromkeys(("pages","source_total","received","invalid","excluded","duplicates",
+                            "inserted","updated","unchanged"), 0),
+            "partial":False,"events":[],"invalid_reasons":{}}
+
+
+def queue(conn, source_id, *, scheduled=False):
+    return conn.execute("""INSERT INTO tender_jobs(source_id,scheduled) VALUES(%s,%s)
+        ON CONFLICT (source_id) WHERE status IN ('queued','processing') DO NOTHING
+        RETURNING id""",(source_id,scheduled)).fetchone()
+
+
+def enqueue_due():
+    with db() as conn:
+        row = conn.execute("""SELECT id FROM tender_sources s WHERE enabled AND adapter=ANY(%s)
+            AND next_run_at<=now() AND NOT EXISTS (SELECT 1 FROM tender_jobs j WHERE j.source_id=s.id
+            AND j.status IN ('queued','processing')) ORDER BY next_run_at,id
+            LIMIT 1 FOR UPDATE SKIP LOCKED""",(list(ADAPTERS),)).fetchone()
+        if not row:
+            return False
+        job = queue(conn,row["id"],scheduled=True)
+        if job:
+            conn.execute("UPDATE tender_sources SET next_run_at=now()+interval '24 hours' WHERE id=%s",(row["id"],))
+        return bool(job)
+
+
+def claim():
+    with db() as conn:
+        conn.execute("""UPDATE tender_jobs SET status='failed',error='WORKER_INTERRUPTED: Сбор прерван. Запустите повторно.',
+            finished_at=now() WHERE status='processing' AND started_at<now()-interval '20 minutes'""")
+        return conn.execute("""UPDATE tender_jobs SET status='processing',started_at=now()
+            WHERE id=(SELECT id FROM tender_jobs WHERE status='queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+            RETURNING *""").fetchone()
+
+
+def persist(conn, source_id, data, report):
+    keys = ("title","url","buyer","reference_no","project_name","notice_type","notice_status",
+            "published_on","deadline_on","deadline_local_time")
+    for row in data:
+        existing = conn.execute("SELECT * FROM tenders WHERE source_id=%s AND external_id=%s FOR UPDATE",
+                                (source_id,row["external_id"])).fetchone()
+        values = tuple(row[k] for k in keys)
+        if not existing:
+            if not row["track"]:
+                continue
+            # Column names come only from the fixed tuple above.
+            conn.execute(f"""INSERT INTO tenders(source_id,external_id,{','.join(keys)},last_seen_at)
+                VALUES(%s,%s,{','.join(['%s']*len(keys))},now())""",
+                (source_id,row["external_id"],*values))
+            report["inserted"] += 1
+        elif any(existing[k] != row[k] for k in keys):
+            conn.execute(f"""UPDATE tenders SET {','.join(k+'=%s' for k in keys)},
+                updated_at=now(),last_seen_at=now() WHERE id=%s""",(*values,existing["id"]))
+            report["updated"] += 1
+        else:
+            conn.execute("UPDATE tenders SET last_seen_at=now() WHERE id=%s",(existing["id"],))
+            report["unchanged"] += 1
+
+
+def run_once():
+    enqueue_due()
+    job = claim()
+    if not job:
+        return False
+    report = new_report()
+    try:
+        with db() as conn:
+            source = conn.execute("SELECT * FROM tender_sources WHERE id=%s",(job["source_id"],)).fetchone()
+        if not source or source["adapter"] not in ADAPTERS:
+            raise problem("NO_ADAPTER","Нет реализованного адаптера для площадки.")
+        data = collect_world_bank(report)
+        with db() as conn:
+            locked = conn.execute("SELECT status FROM tender_jobs WHERE id=%s FOR UPDATE",(job["id"],)).fetchone()
+            if locked["status"] != "processing":
+                return True
+            # Serialize imports/manual writes for the same source.
+            conn.execute("SELECT id FROM tender_sources WHERE id=%s FOR UPDATE",(job["source_id"],))
+            persist(conn,job["source_id"],data,report)
+            conn.execute("UPDATE tender_jobs SET status=%s,report=%s,finished_at=now() WHERE id=%s",
+                         ("partial" if report["partial"] else "complete",jsonb(report),job["id"]))
+    except Exception as exc:
+        if not isinstance(exc, DiagnosticProblem):
+            exc = problem("WORKER_ERROR","Ошибка обработчика: "+type(exc).__name__+".",
+                          "Проверьте журнал worker и повторите сбор.")
+        # The transaction rolls back on persistence failure; do not claim committed writes.
+        report.update(inserted=0,updated=0,unchanged=0)
+        event(report,exc,API)
+        with db() as conn:
+            conn.execute("""UPDATE tender_jobs SET status='failed',error=%s,report=%s,finished_at=now()
+                WHERE id=%s AND status='processing'""",(exc.code+": "+str(exc),jsonb(report),job["id"]))
+    return True

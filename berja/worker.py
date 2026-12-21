@@ -356,6 +356,8 @@ def process(job,report=None):
 def run_once():
     from berja.scheduler import enqueue_due
     enqueue_due()
+    from berja.tender_collection import run_once as collect_one
+    if collect_one(): return True
     job=claim()
     if not job: return False
     report=new_report()
