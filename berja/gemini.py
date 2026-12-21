@@ -74,7 +74,37 @@ def http_problem(exc):
         code=reason; message="Сервис или биллинг отключён в проекте Google.";advice="Проверьте настройки проекта, API и оплату.";fatal=True
     return GeminiProblem(message,code=code,advice=advice,http_status=status,retry_after=retry,fatal=fatal,details=details)
 
+def fallback_model(config):
+    """Discover a stable text Flash model; never select preview or specialist models."""
+    from berja.ai_settings import models
+    result=models(config.get("key",""))
+    if not result.get("ok"):
+        return None
+    candidates=[]
+    for name in result.get("models",[]):
+        match=re.fullmatch(r"gemini-(\d+)(?:\.(\d+))?-flash(-lite)?",name)
+        if match and name!=config.get("model"):
+            candidates.append((int(match[1]),int(match[2] or 0),bool(match[3]),name))
+    return max(candidates)[-1] if candidates else None
+
+
 def generate(config,prompt,metrics=None):
+    """At most one fallback, only for a missing model, never for quota/auth errors."""
+    try:
+        return _generate_once(config,prompt,metrics)
+    except GeminiProblem as exc:
+        if exc.code!="MODEL_NOT_FOUND":
+            raise
+        replacement=fallback_model(config)
+        if not replacement:
+            raise
+        if metrics is not None:
+            metrics["model_fallbacks"]=metrics.get("model_fallbacks",0)+1
+        result=_generate_once({**config,"model":replacement},prompt,metrics)
+        return result
+
+
+def _generate_once(config,prompt,metrics=None):
     if not config.get("key"):
         raise GeminiProblem("API-ключ Gemini не задан.",code="MISSING_KEY",advice="Сохраните ключ в Настройки AI.",fatal=True)
     model=config.get("model","")
@@ -132,7 +162,7 @@ def check_generation():
     except (ValueError,OSError):
         return {"ok":False,**GeminiProblem("Не удалось прочитать настройки Gemini.",code="SETTINGS_ERROR",advice="Проверьте настройки AI на сервере.",fatal=True).event()}
     try:
-        items=generate(config,'Return exactly this JSON array: [{"test":"BERJA"}]',usage)
+        items=_generate_once(config,'Return exactly this JSON array: [{"test":"BERJA"}]',usage)
         if items!=[{"test":"BERJA"}]:
             raise GeminiProblem("Модель вернула неожиданный результат теста.",code="TEST_RESPONSE")
         return {"ok":True,"message":"Генерация JSON успешно проверена.","usage":usage,"model":config["model"]}
