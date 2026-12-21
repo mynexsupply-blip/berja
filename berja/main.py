@@ -130,6 +130,29 @@ def script(): return FileResponse(STATIC/'app.js',media_type='application/javasc
 @app.get('/style.css')
 def style(): return FileResponse(STATIC/'style.css',media_type='text/css')
 
+@app.get('/api/import-dashboard')
+def import_dashboard(days:int=Query(7,ge=1,le=90)):
+    with db() as conn:
+        totals=conn.execute("""SELECT count(*) AS jobs,
+            count(*) FILTER (WHERE status='failed') AS failed,
+            count(*) FILTER (WHERE status='duplicate') AS unchanged,
+            count(*) FILTER (WHERE scheduled) AS scheduled,
+            coalesce(sum((report->>'approved')::bigint),0) AS approved,
+            coalesce(sum((report->>'pending')::bigint),0) AS pending,
+            coalesce(sum((report->>'ai_requests')::bigint),0) AS ai_requests,
+            coalesce(sum((report->'ai_usage'->>'totalTokenCount')::bigint),0) AS tokens,
+            coalesce(sum((report->>'ai_errors')::bigint),0) AS ai_errors
+            FROM import_jobs WHERE created_at>=now()-make_interval(days=>%s)""",(days,)).fetchone()
+        queue=conn.execute("""SELECT status,count(*) AS n FROM import_jobs
+            WHERE status IN ('queued','processing') GROUP BY status""").fetchall()
+        sources=conn.execute("""SELECT s.id,s.name,p.name AS supplier,s.auto_refresh,s.next_refresh_at,
+            j.id AS job_id,j.status,j.finished_at,j.report->>'approved' AS approved,
+            j.report->>'page_errors' AS page_errors,j.report->>'ai_errors' AS ai_errors
+            FROM catalog_sources s JOIN suppliers p ON p.id=s.supplier_id
+            LEFT JOIN LATERAL (SELECT * FROM import_jobs WHERE source_id=s.id ORDER BY id DESC LIMIT 1) j ON true
+            ORDER BY (j.status='failed') DESC NULLS LAST,s.id DESC LIMIT 100""").fetchall()
+        return {"days":days,"totals":totals,"queue":queue,"sources":sources}
+
 @app.get('/api/summary')
 def summary():
     with db() as conn:
