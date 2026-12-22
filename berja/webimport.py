@@ -60,7 +60,9 @@ def fetch(url, types):
         if response.status!=200:
             status=response.status
             advice={401:"Требуется авторизация; закрытые источники не обходятся.",403:"Проверьте разрешение сайта; защита от роботов не обходится.",404:"Проверьте адрес или удалённую страницу.",429:"Сайт ограничил частоту запросов; повторите позже."}.get(status,"Укажите конечный публичный HTTPS-адрес без перенаправления." if 300<=status<400 else "Проверьте доступность сайта и повторите позже.")
-            raise DiagnosticProblem(f'Сайт вернул HTTP {status}.',stage='website',code='HTTP_'+str(status),http_status=status,advice=advice)
+            retry=response.getheader('Retry-After','')
+            retry_after=int(retry) if status==429 and retry.isdigit() and len(retry)<=7 else None
+            raise DiagnosticProblem(f'Сайт вернул HTTP {status}.',stage='website',code='HTTP_'+str(status),http_status=status,advice=advice,retry_after=retry_after)
         if response.getheader('Content-Encoding','identity')!='identity':
             raise DiagnosticProblem('Сайт вернул неподдерживаемое сжатие.',stage='website',code='CONTENT_ENCODING',advice='Нужен ответ без сжатия или отдельный адаптер.')
         if response.headers.get_content_type() not in types:

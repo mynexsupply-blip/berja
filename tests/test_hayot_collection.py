@@ -71,7 +71,7 @@ def test_hayot_worker_and_switch(monkeypatch):
     assert switch(True).status_code==200
     def read(url,types):
         if url.endswith("robots.txt"):return b"User-agent: *\nAllow: /"
-        return listing(ident="100001" if url.endswith("tender") else "100002",
+        return listing(ident=str(100001+list(hc.SECTIONS).index(url.rsplit("/",1)[-1])),
             deadline=(tc.today_uz()+timedelta(days=10)).strftime("%d.%m.%Y"))
     monkeypatch.setattr(hc,"fetch",read)
     monkeypatch.setattr(hc.time,"sleep",lambda _:None)
@@ -83,14 +83,14 @@ def test_hayot_worker_and_switch(monkeypatch):
         assert switch(True).status_code==200
         assert client.post(ep+"/run",json={}).status_code==201
         assert tc.run_once()
-        assert client.get("/api/tender-jobs").json()[0]["report"]["inserted"]==2
+        assert client.get("/api/tender-jobs").json()[0]["report"]["inserted"]==5
         rows=client.get("/api/tenders?scope=deadline&q=Synthetic%20compressor").json()
-        assert len(rows)==2 and "TEST-123" in rows[0]["description"]
-        assert len(client.get("/api/tenders?q=TEST-123").json())==2
+        assert len(rows)==5 and "TEST-123" in rows[0]["description"]
+        assert len(client.get("/api/tenders?q=TEST-123").json())==5
         assert client.get("/api/tenders?scope=open&q=Synthetic%20compressor").json()==[]
         assert client.post(ep+"/run",json={}).status_code==201
         assert tc.run_once()
-        assert client.get("/api/tender-jobs").json()[0]["report"]["unchanged"]==2
+        assert client.get("/api/tender-jobs").json()[0]["report"]["unchanged"]==5
         # Simulate disabling the switch while an external HTTP request is in flight.
         assert client.post(ep+"/run",json={}).status_code==201
         def stop_during_read(url,types):
@@ -101,11 +101,11 @@ def test_hayot_worker_and_switch(monkeypatch):
         assert tc.run_once()
         assert client.get("/api/tender-jobs").json()[0]["status"]=="cancelled"
         assert client.get("/api/tenders?q=Synthetic%20compressor").json()==[]
-        assert len(client.get("/api/tenders?q=Synthetic%20compressor&include_disabled=true").json())==2
+        assert len(client.get("/api/tenders?q=Synthetic%20compressor&include_disabled=true").json())==5
         assert client.post(ep+"/run",json={}).status_code==409
         assert not tc.enqueue_due()
         assert switch(True).status_code==200
-        assert len(client.get("/api/tenders?q=Synthetic%20compressor").json())==2
+        assert len(client.get("/api/tenders?q=Synthetic%20compressor").json())==5
         # Keep schedule preference but prevent scheduling while master is off.
         assert client.put(ep+"/schedule",json={"enabled":True}).status_code==200
         assert switch(False).json()["next_run_at"] is None
@@ -120,3 +120,29 @@ def test_hayot_worker_and_switch(monkeypatch):
         with db() as conn:
             conn.execute("DELETE FROM tender_jobs WHERE source_id=%s",(sid,))
             conn.execute("DELETE FROM tenders WHERE source_id=%s",(sid,))
+
+def test_extended_hayot_auction_and_rfq():
+    today=date(2026,12,22)
+    for section in ("request_proposals","reduction","local_reduction"):
+        raw=listing(section=section,next_page=True).replace("Дедлайн: <strong>31.12.2026".encode(),"Завершение: <strong>31.12.2026 18:45".encode())
+        rows,nxt=hc.parse_listing(raw,section,1,today,tc.new_report())
+        assert rows[0]["notice_type"]==hc.SECTIONS[section]
+        assert rows[0]["deadline_on"]==date(2026,12,31)
+        assert rows[0]["deadline_local_time"]=="18:45"
+        assert rows[0]["notice_status"]==""
+        assert nxt==hc.ROOT+"/procedure/"+section+"?page=2"
+
+def test_first_pages_before_pagination():
+    calls=[]
+    def read(url,types):
+        if url.endswith("robots.txt"):return b"User-agent: *\nAllow: /"
+        calls.append(url)
+        section=url.split("/")[-1].split("?")[0]
+        page=2 if "?page=2" in url else 1
+        return listing(ident=str(100000+100*list(hc.SECTIONS).index(section)+page),section=section,next_page=page==1)
+    report=tc.new_report()
+    with patch("berja.hayot_collection.time.sleep"):
+        rows=hc.collect_hayot(report,reader=read,now=date(2026,12,22))
+    assert calls[:5]==[hc.ROOT+"/procedure/"+s for s in hc.SECTIONS]
+    assert len(rows)==10 and not report["partial"]
+    assert all(r["pages"]==2 for r in report["sections"].values())

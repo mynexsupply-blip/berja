@@ -15,7 +15,9 @@ from berja.diagnostics import DiagnosticProblem, event
 from berja.webimport import AGENT, fetch
 
 ROOT = "https://api.hayotbirja.uz"
-SECTIONS = {"tender": "Тендер", "selection": "Отбор"}
+SECTIONS = {"tender": "Тендер", "selection": "Отбор",
+            "request_proposals": "Запрос предложений", "reduction": "Аукцион",
+            "local_reduction": "Местный аукцион"}
 MAX_PER_SECTION = 3
 MAX_SECONDS = 180
 LOT = re.compile(r"https://xt-xarid\.uz/procedure/([0-9]{1,20})/core")
@@ -29,15 +31,19 @@ def text(node, limit):
     return " ".join(node.get_text(" ", strip=True).replace("\x00", "").split())[:limit] if node else ""
 
 
-def date_label(header, label):
-    for node in header.select("span"):
-        value=text(node, 80)
-        if value.startswith(label):
-            try:
-                return datetime.strptime(value.removeprefix(label).strip(), "%d.%m.%Y").date()
-            except ValueError:
-                return None
-    return None
+def date_label(card, labels):
+    header=card.find("header")
+    nodes=(header.select("span, p, time") if header else [])+card.find_all("p",recursive=False)
+    for node in nodes:
+        value=text(node,120)
+        for label in labels:
+            m=re.match(r"^"+re.escape(label)+r"\s*(\d{2}\.\d{2}\.\d{4})(?:\s+((?:[01]\d|2[0-3]):[0-5]\d))?(?:\s|$)",value)
+            if m:
+                try:
+                    return datetime.strptime(m.group(1),"%d.%m.%Y").date(),m.group(2) or ""
+                except ValueError:
+                    continue
+    return None,""
 
 
 def parse_listing(raw, section, page, today, report):
@@ -63,8 +69,8 @@ def parse_listing(raw, section, page, today, report):
             report["invalid"]+=1
             report["invalid_reasons"][reason]=report["invalid_reasons"].get(reason,0)+1
             continue
-        published=date_label(header,"Опубликовано:")
-        deadline=date_label(header,"Дедлайн:")
+        published,_=date_label(card,("Опубликовано:",))
+        deadline,deadline_time=date_label(card,("Дедлайн:","Завершение:"))
         buyer=""
         region=""
         for p in card.find_all("p",recursive=False):
@@ -85,7 +91,7 @@ def parse_listing(raw, section, page, today, report):
         rows.append(dict(external_id=match.group(1),title=title,url=link["href"],buyer=buyer,
             description="\n".join(([region] if region else [])+visible)[:20000],
             reference_no="",project_name="",notice_type=SECTIONS[section],notice_status="",
-            published_on=published,deadline_on=deadline,deadline_local_time="",track=track))
+            published_on=published,deadline_on=deadline,deadline_local_time=deadline_time,track=track))
     if not rows:
         raise problem("HAYOT_FORMAT", "Все карточки Hayot имеют некорректную структуру.")
     pager=main.select_one("nav.pager")
@@ -115,49 +121,68 @@ def collect_hayot(report, *, check_active=lambda:None, reader=None, now=None):
     if delay>30: raise problem("ROBOTS_DELAY","Интервал robots.txt превышает лимит текущего сбора.")
     start=time.monotonic()
     result={}
-    stopped=False
-    for section in SECTIONS:
-        if stopped: break
-        url=f"{ROOT}/procedure/{section}"
-        for page in range(1,MAX_PER_SECTION+1):
-            check_active()
-            if time.monotonic()-start>MAX_SECONDS:
-                report["partial"]=True
-                event(report,problem("TIME_LIMIT","Достигнут лимит времени сбора."),url)
-                stopped=True
-                break
-            if not rp.can_fetch(AGENT,url):
-                exc=problem("ROBOTS_BLOCKED","robots.txt запрещает получение раздела.")
-                if not result: raise exc
-                report["partial"]=True;event(report,exc,url)
-                break
-            time.sleep(delay)
-            check_active()
-            try:
-                raw=read(url,("text/html","application/xhtml+xml"))
-                if not raw: raise problem("HAYOT_404","Раздел Hayot не найден или пуст.")
-                rows,next_url=parse_listing(raw,section,page,today,report)
-            except DiagnosticProblem as exc:
+    # Read the first page of each section before spending the remaining
+    # request budget on additional pages. A rate limit stops the entire host.
+    pending=[(section,1,f"{ROOT}/procedure/{section}") for section in SECTIONS]
+    sections=report["sections"]={s:{"pages":0,"received":0,"status":"pending"} for s in SECTIONS}
+    while pending:
+        section,page,url=pending.pop(0)
+        stats=sections[section]
+        check_active()
+        if time.monotonic()-start>MAX_SECONDS:
+            report["partial"]=True
+            event(report,problem("TIME_LIMIT","Достигнут лимит времени сбора."),url)
+            stats["status"]="limited"
+            break
+        if not rp.can_fetch(AGENT,url):
+            exc=problem("ROBOTS_BLOCKED","robots.txt запрещает получение раздела.")
+            stats["status"]="blocked"
+            report["partial"]=True;event(report,exc,url)
+            continue
+        time.sleep(delay)
+        check_active()
+        received_before=report["received"]
+        invalid_before=report["invalid"]
+        try:
+            raw=read(url,("text/html","application/xhtml+xml"))
+            if not raw: raise problem("HAYOT_404","Раздел Hayot не найден или пуст.")
+            rows,next_url=parse_listing(raw,section,page,today,report)
+        except DiagnosticProblem as exc:
+            stats["status"]="error"
+            stats["received"]+=report["received"]-received_before
+            stats["code"]=exc.code
+            report["partial"]=True;event(report,exc,url)
+            if exc.http_status in (401,403,429):
                 if not result: raise
-                report["partial"]=True;event(report,exc,url)
-                if exc.http_status in (401,403,429): stopped=True
                 break
-            report["pages"]+=1
-            for row in rows:
-                key=row["external_id"]
-                if key in result:
-                    report["duplicates"]+=1
-                    report["partial"]=True
-                    continue
-                result[key]=row
-            if not next_url: break
+            continue
+        stats["pages"]+=1
+        stats["received"]+=report["received"]-received_before
+        stats["status"]="partial" if report["invalid"]>invalid_before else "complete"
+        report["pages"]+=1
+        for row in rows:
+            key=row["external_id"]
+            if key in result:
+                report["duplicates"]+=1
+                stats["status"]="partial"
+                report["partial"]=True
+                continue
+            result[key]=row
+        if next_url:
+            stats["status"]="limited" if page==MAX_PER_SECTION else "pending"
             if page==MAX_PER_SECTION:
                 report["partial"]=True
-                event(report,problem("PAGE_LIMIT","Прочитаны первые 3 страницы раздела; есть продолжение.",
+                event(report,problem("PAGE_LIMIT",f"Прочитаны первые {MAX_PER_SECTION} страницы раздела; есть продолжение.",
                     "Охват ограничен; не считайте этот результат полным реестром."),url,severity="warning")
-            url=next_url
+            else:
+                pending.append((section,page+1,next_url))
+    if any(s["status"]=="pending" for s in sections.values()):
+        report["partial"]=True
     check_active()
-    if not result: raise problem("HAYOT_EMPTY","Не удалось получить карточки Hayot.")
+    if not result:
+        if all(s["status"]=="blocked" for s in sections.values()):
+            raise problem("ROBOTS_BLOCKED","robots.txt запрещает получение разделов.")
+        raise problem("HAYOT_EMPTY","Не удалось получить карточки Hayot; причины указаны в журнале.")
     if report["invalid"]: report["partial"]=True
     if report.get("truncated_positions"):
         event(report,problem("POSITIONS_TRUNCATED","Некоторые перечни позиций сокращены на сайте.",

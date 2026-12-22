@@ -227,13 +227,13 @@ def persist(conn, source_id, data, report):
             if not row["track"]:
                 continue
             # Column names come only from the fixed tuple above.
-            conn.execute(f"""INSERT INTO tenders(source_id,external_id,{','.join(keys)},last_seen_at)
-                VALUES(%s,%s,{','.join(['%s']*len(keys))},now())""",
+            conn.execute(f"""INSERT INTO tenders(source_id,external_id,{','.join(keys)},last_seen_at,ingest_method)
+                VALUES(%s,%s,{','.join(['%s']*len(keys))},now(),'collector')""",
                 (source_id,row["external_id"],*values))
             report["inserted"] += 1
-        elif any(existing[k] != v for k,v in zip(keys,values)):
+        elif existing["ingest_method"]!="collector" or any(existing[k] != v for k,v in zip(keys,values)):
             conn.execute(f"""UPDATE tenders SET {','.join(k+'=%s' for k in keys)},
-                updated_at=now(),last_seen_at=now() WHERE id=%s""",(*values,existing["id"]))
+                updated_at=now(),last_seen_at=now(),ingest_method='collector' WHERE id=%s""",(*values,existing["id"]))
             report["updated"] += 1
         else:
             conn.execute("UPDATE tenders SET last_seen_at=now() WHERE id=%s",(existing["id"],))

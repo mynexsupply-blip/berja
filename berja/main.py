@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form, Query
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 from psycopg import errors
 
@@ -266,6 +266,37 @@ def tender_run(source_id:int,request:Request):
             conn.execute("UPDATE tender_sources SET next_run_at=now()+interval '24 hours' WHERE id=%s",(source_id,))
         audit(conn,request.state.actor,'queue','tender_sources',source_id,{'job_id':job['id']})
         return job
+
+@app.get('/api/tender-import-template')
+def tender_import_template():
+    from berja.tender_file import template
+    return Response(template(),media_type='text/csv; charset=utf-8',
+                    headers={'Content-Disposition':'attachment; filename="berja-tenders.csv"'})
+
+@app.post('/api/tender-sources/{source_id}/import',status_code=201)
+def tender_file_import(source_id:int,request:Request,file:UploadFile=File(...)):
+    from berja.tender_file import MAX_FILE,parse_file,save_file
+    with db() as conn:
+        source=conn.execute("SELECT * FROM tender_sources WHERE id=%s",(source_id,)).fetchone()
+    if not source: raise HTTPException(404,'Площадка не найдена.')
+    if not source['search_enabled']: raise HTTPException(409,'Сначала включите поиск площадки.')
+    data=file.file.read(MAX_FILE+1)
+    records,report=parse_file(file.filename or '',data,source['url'])
+    with db() as conn:
+        locked=conn.execute("SELECT * FROM tender_sources WHERE id=%s FOR UPDATE",(source_id,)).fetchone()
+        if not locked or not locked['search_enabled'] or locked['url']!=source['url']:
+            raise HTTPException(409,'Площадка изменена или отключена. Повторите импорт.')
+        if conn.execute("SELECT 1 FROM tender_jobs WHERE source_id=%s AND status IN ('queued','processing')",(source_id,)).fetchone():
+            raise HTTPException(409,'Дождитесь завершения активного сбора этой площадки.')
+        save_file(conn,source_id,records,report)
+        status='failed' if not (report['inserted'] or report['updated'] or report['unchanged']) else 'partial' if report['partial'] else 'complete'
+        error='Нет сохранённых записей. Проверьте строки и ссылки.' if status=='failed' else ''
+        job=conn.execute("""INSERT INTO tender_jobs(source_id,status,scheduled,started_at,finished_at,report,error)
+                        VALUES(%s,%s,false,now(),now(),%s,%s) RETURNING id""",
+                        (source_id,status,jsonb(report),error)).fetchone()
+        audit(conn,request.state.actor,'import_file','tender_sources',source_id,
+              {'job_id':job['id'],'inserted':report['inserted'],'updated':report['updated'],'invalid':report['invalid']})
+    return {'id':job['id'],'status':status,'report':report,'error':error}
 
 @app.get('/api/tender-jobs')
 def tender_jobs():

@@ -369,6 +369,22 @@ def scenario(page, url):
     lot.get_by_role("button",name="Снять отметку",exact=True).click()
     expect(lot).to_have_count(0)
     check("ranked tender views, negative/positive feedback, reset")
+    uzex=next(x for x in api("tender-sources") if x["url"]=="https://xarid.uzex.uz")
+    api(f"tender-sources/{uzex['id']}/search","PUT",{"enabled":True})
+    page.get_by_role("button",name="Обновить",exact=True).click()
+    page.get_by_label("Площадка для импорта",exact=True).select_option(str(uzex["id"]))
+    csv=("Номер лота;Название;Ссылка на лот;Описание;Дата окончания\n"
+         f"FILE-E2E;Synthetic imported excavator;https://xarid.uzex.uz/lot/999;{code};{today_uz()+timedelta(days=5)}\n").encode("utf-8-sig")
+    page.get_by_label("Файл закупок",exact=True).set_input_files({"name":"tenders.csv","mimeType":"text/csv","buffer":csv})
+    with page.expect_response(lambda r:r.url.endswith(f"/api/tender-sources/{uzex['id']}/import") and r.request.method=="POST") as upload:
+        page.get_by_role("button",name="Импортировать закупки",exact=True).click()
+    assert upload.value.ok and upload.value.json()["report"]["inserted"]==1
+    page.get_by_role("button",name="Открыть закупки площадки",exact=True).click()
+    expect(page.get_by_text("Synthetic imported excavator",exact=True)).to_be_visible()
+    page.get_by_role("button",name="Фильтр: Высокий приоритет",exact=True).click()
+    expect(page.get_by_text("Synthetic imported excavator",exact=True)).to_be_visible()
+    check("local procurement CSV import from enabled source and match in ranked list")
+
 
 
 
