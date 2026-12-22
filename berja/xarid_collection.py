@@ -140,13 +140,35 @@ def parse_detail(raw, listed):
         if not isinstance(item, dict):
             continue
         name = clean(pick(item, ("productName", "product_name", "name", "Product_Name")) or "", 1000)
+        quantity = clean(str(pick(item, ("quantity", "amount", "count", "Quantity")) or ""), 80)
+        unit = clean(pick(item, ("unitName", "unit_name", "measureName", "unit")) or "", 120)
+        code = clean(pick(item, ("productCode", "product_code", "code", "classifierCode")) or "", 120)
+        props = pick(item, ("properties", "props", "characteristics"))
+        property_lines = []
+        if isinstance(props, list):
+            for prop in props[:50]:
+                if not isinstance(prop, dict):
+                    continue
+                prop_name = clean(pick(prop, ("propertyName", "name")) or "", 160)
+                prop_value = clean(str(pick(prop, ("propertyValueName", "value", "propertyValue")) or ""), 500)
+                if prop_name and prop_value:
+                    property_lines.append(prop_name + ": " + prop_value)
+                if not unit and re.search(r"единиц|бирлиг|birlig", prop_name, re.I) and prop_value:
+                    unit = prop_value
         if name:
             names.append(name)
         desc = clean(pick(item, ("description", "technicalDescription", "technical_description")) or "", 3000)
-        if name and desc:
-            product_text.append(name + ": " + desc)
-        elif desc:
-            product_text.append(desc)
+        pieces = [name]
+        if quantity:
+            pieces.append((quantity + " " + unit).strip())
+        if code:
+            pieces.append("Код: " + code)
+        pieces.extend(property_lines)
+        if desc:
+            pieces.append(desc)
+        line = clean(" — ".join(x for x in pieces if x), 4000)
+        if line:
+            product_text.append(line)
     category = clean(pick(detail, ("categoryName", "category_name")) or listed.get("_category", ""), 250)
     title = clean(pick(detail, ("name", "title", "lotName", "subject")) or "", 1000)
     if not title:
