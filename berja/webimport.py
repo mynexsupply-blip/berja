@@ -50,18 +50,12 @@ def fetch(url, types, *, json_body=None):
     # No user-supplied host/path or write operation is accepted.
     if json_body is not None:
         etender = url == "https://apietender.uzex.uz/api/common/TradeList"
-        xarid = url == "https://xarid-api-prequest.uzex.uz/api/Public/GetLots"
         if etender:
             allowed = (isinstance(json_body,dict) and set(json_body)=={"From","To","TypeId","System_Id"}
                        and all(type(v) is int for v in json_body.values())
                        and json_body["TypeId"] in (1,2) and json_body["System_Id"]==0
                        and 1<=json_body["From"]<=json_body["To"]<=800
                        and json_body["To"]-json_body["From"]<20)
-        elif xarid:
-            allowed = (isinstance(json_body,dict) and set(json_body)=={"from","to"}
-                       and all(type(v) is int for v in json_body.values())
-                       and 1<=json_body["from"]<=json_body["to"]<=1800
-                       and json_body["to"]-json_body["from"]<300)
         else:
             allowed = False
         if not allowed:
