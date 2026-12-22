@@ -281,8 +281,8 @@ def scenario(page, url):
     check("private knowledge UI, evidence, repeat import, relevance preview")
 
     nav("Тендеры", "Тендеры")
-    wb = page.get_by_role("row").filter(has_text="World Bank").filter(
-        has=page.get_by_role("button", name="Собрать сейчас"))
+    wb = page.get_by_role("row").filter(
+        has=page.get_by_role("link", name="World Bank", exact=True))
     source = next(s for s in api("tender-sources") if s["adapter"] == "world_bank")
     now = today_uz()
     notice = {"id": "OP999000100", "bid_description": "Supply spare parts " + code,

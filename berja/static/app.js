@@ -340,6 +340,7 @@ function tenderJobInfo(j){
  if(status==="cancelled")box.firstChild.textContent="Отменён";
  if(j.finished_at)box.append(el("small",new Date(j.finished_at).toLocaleString("ru-RU"),"muted"));
  if(["complete","partial","failed"].includes(status))box.append(el("small",`${r.mode==="file"?"Из файла":"Страниц: "+(r.pages||0)} · Получено: ${r.received||0} · Новых: ${r.inserted||0} · Обновлено: ${r.updated||0} · Без изменений: ${r.unchanged||0} · Отсеяно: ${r.excluded||0}`,"muted"));
+ if(r.country)box.append(el("small","Выборка: "+r.country,"muted"));
  if(r.missing_deadline||r.truncated_positions)box.append(el("small",`Без срока: ${r.missing_deadline||0} · Сокращённых перечней: ${r.truncated_positions||0}`,"muted"));
  if(r.invalid||r.duplicates)box.append(el("small",`Некорректных: ${r.invalid||0} · Повторов: ${r.duplicates||0}`,"muted"));
  const reasons={NO_ID:"Нет ID",NO_TITLE:"Нет названия",NO_STATUS_OR_TYPE:"Нет статуса или типа",BAD_RECORD:"Некорректная запись",BAD_SOURCE_URL:"Ссылка не относится к выбранной площадке",BAD_DATE:"Некорректная дата",BAD_DATE_ORDER:"Срок раньше даты публикации",VALUE_TOO_LONG:"Слишком длинное значение",UNSAFE_NUMBER:"Неточный числовой ID",BAD_VALUE:"Недопустимое значение",FORMULA:"Формула вместо значения",DUPLICATE_CONFLICT:"Противоречащие строки с одним номером"};for(const [key,n] of Object.entries(r.invalid_reasons||{}))box.append(el("small",(reasons[key]||key)+": "+n,"muted"));

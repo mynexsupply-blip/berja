@@ -10,8 +10,9 @@ from berja.catalog import audit
 from berja.db import db, jsonb
 from berja.diagnostics import DiagnosticProblem, event
 from berja.webimport import fetch
+from berja.source_registry import WB_API, WB_COUNTRIES, WB_REGIONAL_SOURCES
 
-API = "https://search.worldbank.org/api/procnotices"
+API = WB_API
 DETAIL = "https://projects.worldbank.org/en/projects-operations/procurement-detail/"
 FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_name,"
           "bid_reference_no,bid_description,contact_organization,submission_deadline_date,"
@@ -19,7 +20,7 @@ FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_nam
 PAGE_SIZE = 1000
 MAX_PAGES = 20
 MAX_SECONDS = 240
-ADAPTERS = {"world_bank", "hayot_public", "aiib_rss", "tenderinfo_public", "etender_public"}
+ADAPTERS = {"world_bank", "world_bank_regional", "hayot_public", "aiib_rss", "tenderinfo_public", "etender_public"}
 ACTIVE_STATUSES = {"published", "revised"}
 NOTICE_TYPES = {"invitation for bids", "request for bids", "request for quotations",
                 "request for expression of interest", "request for expressions of interest",
@@ -55,7 +56,19 @@ def source_date(value):
     return None
 
 
-def parse_notice(raw):
+def valid_country(country):
+    if country not in WB_COUNTRIES:
+        raise problem("COUNTRY_CONFIG", "Страна не предусмотрена адаптером World Bank.")
+    return country
+
+
+def verify_country(raw, country):
+    if clean(raw.get("project_ctry_name"),100).casefold() != country.casefold():
+        raise problem("COUNTRY_FILTER", "API вернул запись вне выбранной страны ("+country+"). Сбор остановлен.")
+
+
+def parse_notice(raw, *, country="Uzbekistan"):
+    valid_country(country)
     if not isinstance(raw, dict):
         raise ValueError("record")
     ident = clean(raw.get("id"), 250)
@@ -64,8 +77,7 @@ def parse_notice(raw):
         raise ValueError("NO_ID")
     if not title:
         raise ValueError("NO_TITLE")
-    if clean(raw.get("project_ctry_name"), 100).casefold() != "uzbekistan":
-        raise problem("COUNTRY_FILTER", "API вернул запись не из Узбекистана. Сбор остановлен.")
+    verify_country(raw,country)
     typ = clean(raw.get("notice_type"), 150)
     status = clean(raw.get("notice_status"), 100)
     if not typ or not status:
@@ -84,16 +96,19 @@ def parse_notice(raw):
                 deadline_on=deadline, deadline_local_time=local_time)
 
 
-def read_page(offset):
-    url = API + "?" + urlencode({"format":"json", "project_ctry_name":"Uzbekistan",
+def read_page(offset, *, country="Uzbekistan"):
+    country=valid_country(country)
+    url = API + "?" + urlencode({"format":"json", "project_ctry_name":country,
                                  "rows":PAGE_SIZE, "os":offset, "srt":"id", "order":"desc", "fl":FIELDS})
     try:
         raw = fetch(url, ("application/json", "text/plain"))
         if raw is None:
             raise DiagnosticProblem("API вернул HTTP 404.", stage="tender_source", code="HTTP_404", http_status=404, advice="Проверьте актуальный адрес API.")
         data = json.loads(raw)
-        records = data["procnotices"]
         total = int(data["total"])
+        # The API may omit an empty result array. Only accept this when an
+        # explicit zero total and matching initial offset are present.
+        records = data.get("procnotices", []) if total == 0 and offset == 0 else data["procnotices"]
         if (not isinstance(records, list) or total < 0 or int(data["os"]) != offset
                 or len(records) > PAGE_SIZE or offset+len(records) > total
                 or (offset < total and not records)):
@@ -112,9 +127,11 @@ def invalid(report, reason):
     reasons[reason]=reasons.get(reason,0)+1
 
 
-def collect_world_bank(report, *, page_reader=None, now=None):
+def collect_world_bank(report, *, page_reader=None, now=None, country="Uzbekistan"):
     """Scan the full country result set with an explicit stable ID sort."""
-    reader = page_reader or read_page
+    valid_country(country)
+    report["country"] = country
+    reader = page_reader or (lambda offset: read_page(offset,country=country))
     cutoff = (now or today_uz()) - timedelta(days=90)
     result = {}
     seen = set()
@@ -138,8 +155,7 @@ def collect_world_bank(report, *, page_reader=None, now=None):
             if not isinstance(raw, dict):
                 invalid(report,"BAD_RECORD")
                 continue
-            if clean(raw.get("project_ctry_name"),100).casefold() != "uzbekistan":
-                raise problem("COUNTRY_FILTER","API вернул запись не из Узбекистана. Сбор остановлен.")
+            verify_country(raw,country)
             raw_id = clean(raw.get("id"),250)
             if re.fullmatch(r"OP[0-9]{1,20}",raw_id):
                 if previous_id is not None and raw_id > previous_id:
@@ -154,13 +170,15 @@ def collect_world_bank(report, *, page_reader=None, now=None):
                 report["excluded"] += 1
                 continue
             try:
-                row = parse_notice(raw)
+                row = parse_notice(raw,country=country)
             except ValueError as exc:
                 if isinstance(exc, DiagnosticProblem):
                     raise
                 reason=str(exc)
                 invalid(report,reason if reason in {"NO_ID","NO_TITLE","NO_STATUS_OR_TYPE"} else "BAD_RECORD")
                 continue
+            if country != "Uzbekistan":
+                row["buyer_region"] = country
             ident = row["external_id"]
             # Keep recent/current actionable notices; retain closed status updates for existing rows.
             recent = any(d and d >= cutoff for d in (row["published_on"], row["deadline_on"]))
@@ -273,6 +291,14 @@ def run_once():
                 check_active()
                 return read_page(offset)
             data = collect_world_bank(report,page_reader=checked_reader)
+        elif source["adapter"]=="world_bank_regional":
+            country = WB_REGIONAL_SOURCES.get(source["url"])
+            if not country:
+                raise problem("COUNTRY_CONFIG","Неизвестная региональная выборка World Bank.")
+            def checked_regional_reader(offset):
+                check_active()
+                return read_page(offset,country=country)
+            data=collect_world_bank(report,page_reader=checked_regional_reader,country=country)
         elif source["adapter"]=="hayot_public":
             from berja.hayot_collection import collect_hayot
             data = collect_hayot(report,check_active=check_active)
@@ -316,7 +342,7 @@ def run_once():
                           "Проверьте журнал worker и повторите сбор.")
         # The transaction rolls back on persistence failure; do not claim committed writes.
         report.update(inserted=0,updated=0,unchanged=0)
-        event(report,exc,API if source and source["adapter"]=="world_bank" else "")
+        event(report,exc,API if source and source["adapter"] in {"world_bank","world_bank_regional"} else "")
         with db() as conn:
             conn.execute("""UPDATE tender_jobs SET status='failed',error=%s,report=%s,finished_at=now()
                 WHERE id=%s AND status='processing'""",(exc.code+": "+str(exc),jsonb(report),job["id"]))
