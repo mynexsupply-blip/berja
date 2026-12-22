@@ -1,21 +1,15 @@
 """Bounded public procurement feeds. No guessed private endpoints or AI calls."""
-from datetime import date, datetime, timedelta, timezone
-from hashlib import sha256
+from datetime import datetime, timezone
 import re
 import time
-from urllib.parse import urlsplit, unquote
+from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
-from defusedxml.ElementTree import fromstring
-from defusedxml.common import DefusedXmlException
-from xml.etree.ElementTree import ParseError
 from berja.diagnostics import DiagnosticProblem, event
-from berja.tender_collection import clean, invalid, problem, today_uz, MONTHS
+from berja.tender_collection import clean, invalid, problem
 from berja.webimport import AGENT, fetch
 
-AIIB = "https://www.aiib.org"
-RSS = AIIB + "/en/rss/aiib-project-procurements-rss.xml"
 TI = "https://tenderinfo.uz"
 ORIGINS = {
     "etender": ("UZEX — Elektron tender", {"etender.uzex.uz"}),
@@ -88,70 +82,6 @@ def safe_link(link,hosts):
         return link
     except ValueError:
         return ""
-
-
-def rss_date(value):
-    m=re.fullmatch(r"([A-Za-z]{3})\s+(\d{1,2})\s*,\s*(\d{4})",value.strip())
-    try:
-        return date(int(m[3]),MONTHS[m[1].title()],int(m[2])) if m else None
-    except (ValueError,KeyError):
-        return None
-
-
-def parse_aiib(raw,report,now):
-    try:
-        root=fromstring(raw,forbid_dtd=True,forbid_entities=True,forbid_external=True)
-    except (ParseError,DefusedXmlException,ValueError):
-        raise problem("RSS_FORMAT","Некорректный или небезопасный XML AIIB.") from None
-    channels=root.findall("channel")
-    if root.tag!="rss" or len(channels)!=1 or "project procurement" not in (channels[0].findtext("title") or "").casefold():
-        raise problem("RSS_FORMAT","Получен не ожидаемый RSS закупок AIIB.")
-    items=channels[0].findall("item")
-    if len(items)>200 or not items:
-        raise problem("RSS_FORMAT","Неожиданный размер RSS закупок AIIB.")
-    report.update(pages=1,source_total=len(items))
-    result={}
-    for item in items:
-        report["received"]+=1
-        link=clean(item.findtext("link"),2001)
-        link=safe_link(link,{"www.aiib.org","aiib.org"})
-        path=unquote(urlsplit(link).path) if link else ""
-        if not link:
-            invalid(report,"BAD_SOURCE_URL");continue
-        if "/_download/Uzbekistan/" not in path:
-            report["excluded"]+=1;continue
-        filename=path.rsplit("/",1)[-1]
-        # Plans, awards, amendments and ambiguous filenames are not new invitations.
-        if re.search(r"(?i)(?:award|procurement.plan|(?:^|[-_])PP[-_]|amendment|corrigendum)",filename):
-            report["excluded"]+=1;continue
-        kind=re.search(r"(?i)(?:^|[-_ ])(REOI|SPN|IFB|RFB|RFQ|RFP|GPN)(?=[-_. ]|$)",filename)
-        if not kind:
-            report["excluded"]+=1;continue
-        title=clean(item.findtext("title"),1000)
-        published=rss_date(item.findtext("pubDate") or "")
-        if not title:
-            invalid(report,"NO_TITLE");continue
-        if not published:
-            invalid(report,"BAD_DATE");continue
-        ident=sha256(link.encode()).hexdigest()
-        if ident in result:
-            report["duplicates"]+=1;continue
-        desc=clean(BeautifulSoup(item.findtext("description") or "","html.parser").get_text(" ",strip=True),2000)
-        recent=published>=now-timedelta(days=90)
-        if not recent:report["excluded"]+=1
-        report["missing_deadline"]=report.get("missing_deadline",0)+1
-        result[ident]=dict(external_id=ident,title=title,url=link,project_name=title,description=desc,
-                           notice_type="AIIB — "+kind[1].upper()+" (RSS)",notice_status="",
-                           published_on=published,track=recent)
-    report["partial"]=True
-    event(report,problem("RSS_WINDOW","RSS содержит только последние объявления, без полного архива и сроков.",
-                         "Статус и условия необходимо проверять в документах банка."),RSS,severity="warning")
-    return list(result.values())
-
-
-def collect_aiib(report,*,reader=None,check_active=lambda:None,now=None):
-    r=PublicReader(AIIB,reader or fetch,check_active)
-    return parse_aiib(r.get(RSS,("application/rss+xml","text/xml","application/xml")),report,now or today_uz())
 
 
 def txt(node,limit=1000):

@@ -387,13 +387,12 @@ def scenario(page, url):
     # New public sources: show readiness separately from opt-in, collect one
     # synthetic public card, then verify its origin evidence in the browser.
     from berja import public_procurement as pp
-    from tests.test_public_procurement import listing, card, detail, LABEL, rss, item
+    from tests.test_public_procurement import listing, card, detail, LABEL
     sources = api("tender-sources")
-    aiib = next(s for s in sources if s["adapter"]=="aiib_rss")
     ti = next(s for s in sources if s["adapter"]=="tenderinfo_public")
-    assert not aiib["search_enabled"] and not ti["search_enabled"]
-    assert len(sources)>=22
-    for src in (ti,aiib):
+    assert not ti["search_enabled"]
+    assert len(sources)==17 and all(s["region"]=="UZ" for s in sources)
+    for src in (ti,):
         endpoint=f"tender-sources/{src['id']}"
         source_row=page.get_by_role("row").filter(has=page.get_by_role("switch",name="Поиск: "+src["name"],exact=True))
         expect(source_row.get_by_text("Ограниченный охват",exact=True)).to_be_visible()
@@ -405,7 +404,6 @@ def scenario(page, url):
         assert queued.value.status==201
         def read_public(address,types):
             if address.endswith("/robots.txt"):return b"User-agent: *\nAllow: /"
-            if address==pp.RSS:return rss(item("REOI_synthetic.pdf",published=today_uz().strftime("%b %d, %Y"),title="Synthetic AIIB project "+code))
             if address.endswith("/manba/xt-tanlov"):
                 return listing(card(title="Synthetic TenderInfo compressor "+code),total=2)
             return detail(deadline=(today_uz()+timedelta(days=6)).strftime("%d.%m.%Y")+" 23:59")
@@ -419,7 +417,7 @@ def scenario(page, url):
     original=page.get_by_role("link",name="Открыть оригинал (ссылка из агрегатора)",exact=True)
     expect(original).to_have_attribute("href","https://xt-xarid.uz/procedure/99001/core")
     expect(page.get_by_text("Synthetic TenderInfo compressor "+code,exact=True)).to_be_visible()
-    check("AIIB and TenderInfo opt-in, collection, partial coverage and original source link")
+    check("TenderInfo opt-in, collection, partial coverage and original source link")
     # Anonymous Etender listing + detail, with real browser actions and
     # synthetic payloads for both procedure types.
     from berja import etender_collection as et

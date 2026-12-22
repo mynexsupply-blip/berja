@@ -10,9 +10,8 @@ from berja.catalog import audit
 from berja.db import db, jsonb
 from berja.diagnostics import DiagnosticProblem, event
 from berja.webimport import fetch
-from berja.source_registry import WB_API, WB_COUNTRIES, WB_REGIONAL_SOURCES
 
-API = WB_API
+API = "https://search.worldbank.org/api/procnotices"
 DETAIL = "https://projects.worldbank.org/en/projects-operations/procurement-detail/"
 FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_name,"
           "bid_reference_no,bid_description,contact_organization,submission_deadline_date,"
@@ -20,7 +19,7 @@ FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_nam
 PAGE_SIZE = 1000
 MAX_PAGES = 20
 MAX_SECONDS = 240
-ADAPTERS = {"world_bank", "world_bank_regional", "hayot_public", "aiib_rss", "tenderinfo_public", "etender_public"}
+ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public"}
 ACTIVE_STATUSES = {"published", "revised"}
 NOTICE_TYPES = {"invitation for bids", "request for bids", "request for quotations",
                 "request for expression of interest", "request for expressions of interest",
@@ -56,19 +55,7 @@ def source_date(value):
     return None
 
 
-def valid_country(country):
-    if country not in WB_COUNTRIES:
-        raise problem("COUNTRY_CONFIG", "Страна не предусмотрена адаптером World Bank.")
-    return country
-
-
-def verify_country(raw, country):
-    if clean(raw.get("project_ctry_name"),100).casefold() != country.casefold():
-        raise problem("COUNTRY_FILTER", "API вернул запись вне выбранной страны ("+country+"). Сбор остановлен.")
-
-
-def parse_notice(raw, *, country="Uzbekistan"):
-    valid_country(country)
+def parse_notice(raw):
     if not isinstance(raw, dict):
         raise ValueError("record")
     ident = clean(raw.get("id"), 250)
@@ -77,7 +64,8 @@ def parse_notice(raw, *, country="Uzbekistan"):
         raise ValueError("NO_ID")
     if not title:
         raise ValueError("NO_TITLE")
-    verify_country(raw,country)
+    if clean(raw.get("project_ctry_name"), 100).casefold() != "uzbekistan":
+        raise problem("COUNTRY_FILTER", "API вернул запись не из Узбекистана. Сбор остановлен.")
     typ = clean(raw.get("notice_type"), 150)
     status = clean(raw.get("notice_status"), 100)
     if not typ or not status:
@@ -96,9 +84,8 @@ def parse_notice(raw, *, country="Uzbekistan"):
                 deadline_on=deadline, deadline_local_time=local_time)
 
 
-def read_page(offset, *, country="Uzbekistan"):
-    country=valid_country(country)
-    url = API + "?" + urlencode({"format":"json", "project_ctry_name":country,
+def read_page(offset):
+    url = API + "?" + urlencode({"format":"json", "project_ctry_name":"Uzbekistan",
                                  "rows":PAGE_SIZE, "os":offset, "srt":"id", "order":"desc", "fl":FIELDS})
     try:
         raw = fetch(url, ("application/json", "text/plain"))
@@ -106,8 +93,6 @@ def read_page(offset, *, country="Uzbekistan"):
             raise DiagnosticProblem("API вернул HTTP 404.", stage="tender_source", code="HTTP_404", http_status=404, advice="Проверьте актуальный адрес API.")
         data = json.loads(raw)
         total = int(data["total"])
-        # The API may omit an empty result array. Only accept this when an
-        # explicit zero total and matching initial offset are present.
         records = data.get("procnotices", []) if total == 0 and offset == 0 else data["procnotices"]
         if (not isinstance(records, list) or total < 0 or int(data["os"]) != offset
                 or len(records) > PAGE_SIZE or offset+len(records) > total
@@ -127,11 +112,9 @@ def invalid(report, reason):
     reasons[reason]=reasons.get(reason,0)+1
 
 
-def collect_world_bank(report, *, page_reader=None, now=None, country="Uzbekistan"):
+def collect_world_bank(report, *, page_reader=None, now=None):
     """Scan the full country result set with an explicit stable ID sort."""
-    valid_country(country)
-    report["country"] = country
-    reader = page_reader or (lambda offset: read_page(offset,country=country))
+    reader = page_reader or read_page
     cutoff = (now or today_uz()) - timedelta(days=90)
     result = {}
     seen = set()
@@ -155,7 +138,8 @@ def collect_world_bank(report, *, page_reader=None, now=None, country="Uzbekista
             if not isinstance(raw, dict):
                 invalid(report,"BAD_RECORD")
                 continue
-            verify_country(raw,country)
+            if clean(raw.get("project_ctry_name"),100).casefold() != "uzbekistan":
+                raise problem("COUNTRY_FILTER","API вернул запись не из Узбекистана. Сбор остановлен.")
             raw_id = clean(raw.get("id"),250)
             if re.fullmatch(r"OP[0-9]{1,20}",raw_id):
                 if previous_id is not None and raw_id > previous_id:
@@ -170,15 +154,13 @@ def collect_world_bank(report, *, page_reader=None, now=None, country="Uzbekista
                 report["excluded"] += 1
                 continue
             try:
-                row = parse_notice(raw,country=country)
+                row = parse_notice(raw)
             except ValueError as exc:
                 if isinstance(exc, DiagnosticProblem):
                     raise
                 reason=str(exc)
                 invalid(report,reason if reason in {"NO_ID","NO_TITLE","NO_STATUS_OR_TYPE"} else "BAD_RECORD")
                 continue
-            if country != "Uzbekistan":
-                row["buyer_region"] = country
             ident = row["external_id"]
             # Keep recent/current actionable notices; retain closed status updates for existing rows.
             recent = any(d and d >= cutoff for d in (row["published_on"], row["deadline_on"]))
@@ -205,14 +187,14 @@ def new_report():
 
 
 def queue(conn, source_id, *, scheduled=False):
-    return conn.execute("""INSERT INTO tender_jobs(source_id,scheduled) SELECT id,%s FROM tender_sources WHERE id=%s AND search_enabled
+    return conn.execute("""INSERT INTO tender_jobs(source_id,scheduled) SELECT id,%s FROM tender_sources WHERE id=%s AND in_scope AND search_enabled
         ON CONFLICT (source_id) WHERE status IN ('queued','processing') DO NOTHING
         RETURNING id""",(scheduled,source_id)).fetchone()
 
 
 def enqueue_due():
     with db() as conn:
-        row = conn.execute("""SELECT id FROM tender_sources s WHERE enabled AND search_enabled AND adapter=ANY(%s)
+        row = conn.execute("""SELECT id FROM tender_sources s WHERE in_scope AND enabled AND search_enabled AND adapter=ANY(%s)
             AND next_run_at<=now() AND NOT EXISTS (SELECT 1 FROM tender_jobs j WHERE j.source_id=s.id
             AND j.status IN ('queued','processing')) ORDER BY next_run_at,id
             LIMIT 1 FOR UPDATE SKIP LOCKED""",(list(ADAPTERS),)).fetchone()
@@ -230,7 +212,7 @@ def claim():
             finished_at=now() WHERE status='processing' AND started_at<now()-interval '20 minutes'""")
         return conn.execute("""UPDATE tender_jobs SET status='processing',started_at=now()
             WHERE id=(SELECT j.id FROM tender_jobs j JOIN tender_sources s ON s.id=j.source_id
-                WHERE j.status='queued' AND s.search_enabled ORDER BY j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED)
+                WHERE j.status='queued' AND s.in_scope AND s.search_enabled ORDER BY j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED)
             RETURNING *""").fetchone()
 
 
@@ -276,13 +258,13 @@ def run_once():
     source=None
     try:
         with db() as conn:
-            source = conn.execute("SELECT * FROM tender_sources WHERE id=%s",(job["source_id"],)).fetchone()
+            source = conn.execute("SELECT * FROM tender_sources WHERE id=%s AND in_scope",(job["source_id"],)).fetchone()
         if not source or source["adapter"] not in ADAPTERS:
             raise problem("NO_ADAPTER","Нет реализованного адаптера для площадки.")
         def check_active():
             with db() as conn:
                 active=conn.execute("""SELECT 1 FROM tender_jobs j JOIN tender_sources s ON s.id=j.source_id
-                    WHERE j.id=%s AND j.status='processing' AND s.search_enabled""",(job["id"],)).fetchone()
+                    WHERE j.id=%s AND j.status='processing' AND s.in_scope AND s.search_enabled""",(job["id"],)).fetchone()
             if not active:
                 raise problem("SEARCH_DISABLED","Сбор остановлен: поиск отключён.")
         check_active()
@@ -291,20 +273,9 @@ def run_once():
                 check_active()
                 return read_page(offset)
             data = collect_world_bank(report,page_reader=checked_reader)
-        elif source["adapter"]=="world_bank_regional":
-            country = WB_REGIONAL_SOURCES.get(source["url"])
-            if not country:
-                raise problem("COUNTRY_CONFIG","Неизвестная региональная выборка World Bank.")
-            def checked_regional_reader(offset):
-                check_active()
-                return read_page(offset,country=country)
-            data=collect_world_bank(report,page_reader=checked_regional_reader,country=country)
         elif source["adapter"]=="hayot_public":
             from berja.hayot_collection import collect_hayot
             data = collect_hayot(report,check_active=check_active)
-        elif source["adapter"]=="aiib_rss":
-            from berja.public_procurement import collect_aiib
-            data=collect_aiib(report,check_active=check_active)
         elif source["adapter"]=="etender_public":
             from berja.etender_collection import collect_etender
             from berja.search_dictionary import Matcher,vocabulary
@@ -329,9 +300,9 @@ def run_once():
             data=collect_tenderinfo(report,check_active=check_active,score=score,previous=previous)
         with db() as conn:
             # Lock source before job, in the same order as the master switch.
-            current=conn.execute("SELECT search_enabled FROM tender_sources WHERE id=%s FOR UPDATE",(job["source_id"],)).fetchone()
+            current=conn.execute("SELECT in_scope,search_enabled FROM tender_sources WHERE id=%s FOR UPDATE",(job["source_id"],)).fetchone()
             locked=conn.execute("SELECT status FROM tender_jobs WHERE id=%s FOR UPDATE",(job["id"],)).fetchone()
-            if not current["search_enabled"] or locked["status"] != "processing":
+            if not current or not current["in_scope"] or not current["search_enabled"] or locked["status"] != "processing":
                 return True
             persist(conn,job["source_id"],data,report)
             conn.execute("UPDATE tender_jobs SET status=%s,report=%s,finished_at=now() WHERE id=%s",
@@ -342,7 +313,7 @@ def run_once():
                           "Проверьте журнал worker и повторите сбор.")
         # The transaction rolls back on persistence failure; do not claim committed writes.
         report.update(inserted=0,updated=0,unchanged=0)
-        event(report,exc,API if source and source["adapter"] in {"world_bank","world_bank_regional"} else "")
+        event(report,exc,API if source and source["adapter"]=="world_bank" else "")
         with db() as conn:
             conn.execute("""UPDATE tender_jobs SET status='failed',error=%s,report=%s,finished_at=now()
                 WHERE id=%s AND status='processing'""",(exc.code+": "+str(exc),jsonb(report),job["id"]))

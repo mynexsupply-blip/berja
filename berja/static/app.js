@@ -340,7 +340,6 @@ function tenderJobInfo(j){
  if(status==="cancelled")box.firstChild.textContent="Отменён";
  if(j.finished_at)box.append(el("small",new Date(j.finished_at).toLocaleString("ru-RU"),"muted"));
  if(["complete","partial","failed"].includes(status))box.append(el("small",`${r.mode==="file"?"Из файла":"Страниц: "+(r.pages||0)} · Получено: ${r.received||0} · Новых: ${r.inserted||0} · Обновлено: ${r.updated||0} · Без изменений: ${r.unchanged||0} · Отсеяно: ${r.excluded||0}`,"muted"));
- if(r.country)box.append(el("small","Выборка: "+r.country,"muted"));
  if(r.missing_deadline||r.truncated_positions)box.append(el("small",`Без срока: ${r.missing_deadline||0} · Сокращённых перечней: ${r.truncated_positions||0}`,"muted"));
  if(r.invalid||r.duplicates)box.append(el("small",`Некорректных: ${r.invalid||0} · Повторов: ${r.duplicates||0}`,"muted"));
  const reasons={NO_ID:"Нет ID",NO_TITLE:"Нет названия",NO_STATUS_OR_TYPE:"Нет статуса или типа",BAD_RECORD:"Некорректная запись",BAD_SOURCE_URL:"Ссылка не относится к выбранной площадке",BAD_DATE:"Некорректная дата",BAD_DATE_ORDER:"Срок раньше даты публикации",VALUE_TOO_LONG:"Слишком длинное значение",UNSAFE_NUMBER:"Неточный числовой ID",BAD_VALUE:"Недопустимое значение",FORMULA:"Формула вместо значения",DUPLICATE_CONFLICT:"Противоречащие строки с одним номером"};for(const [key,n] of Object.entries(r.invalid_reasons||{}))box.append(el("small",(reasons[key]||key)+": "+n,"muted"));
@@ -426,7 +425,7 @@ async function tenderView(token){
  platforms.id="tender-platforms";
  const platformMetrics=add(el("div",null,"result-metrics platform-metrics"),resultMetric("Реестр площадок",sources.length),resultMetric("Адаптеры готовы",ready.length),resultMetric("Ожидают подключения",sources.length-ready.length),resultMetric("Поиск включён",selected.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length));
  platforms.insertBefore(platformMetrics,platforms.lastChild);
- platforms.insertBefore(el("p","Готовность адаптера не означает успешный сбор на VPS. Проверка доступности: 22.12.2026, внешняя среда. TenderInfo — отдельный агрегатор, его переключатель не выключается вместе с исходными площадками.","muted"),platforms.lastChild);
+ platforms.insertBefore(el("p","Только согласованные площадки Узбекистана (World Bank — с фильтром Uzbekistan). Готовность адаптера не означает успешный сбор на VPS. Проверка доступности: 22.12.2026, внешняя среда. TenderInfo — отдельный агрегатор, его переключатель не выключается вместе с исходными площадками.","muted"),platforms.lastChild);
  const search=el("input");search.type="search";search.placeholder="Название, позиция, заказчик или номер";search.value=query;
  const select=(options,value,label)=>{
    const n=el("select");n.setAttribute("aria-label",label);

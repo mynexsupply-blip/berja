@@ -49,8 +49,9 @@ def test_full_population_rank_filter_and_feedback(monkeypatch):
     client.auth=("admin","rank-test-only-password-123456789")
     today=today_uz()
     with db() as conn:
-        source=conn.execute("""INSERT INTO tender_sources(name,url,region,search_enabled)
-            VALUES('Synthetic Ranking','https://example.org/ranking','UZ',true) RETURNING id""").fetchone()["id"]
+        src=conn.execute("SELECT id,search_enabled FROM tender_sources WHERE url='https://tanlo.uz'").fetchone()
+        source=src["id"]
+        conn.execute("UPDATE tender_sources SET search_enabled=true WHERE id=%s",(source,))
         cat=conn.execute("INSERT INTO categories(name) VALUES('Synthetic Ranking Category') RETURNING id").fetchone()["id"]
         pid=conn.execute("INSERT INTO products(name,category_id) VALUES('Synthetic pump QQQ',%s) RETURNING id",(cat,)).fetchone()["id"]
         conn.execute("""INSERT INTO product_identifiers(product_id,kind,raw_value,normalized_value,verified)
@@ -112,7 +113,7 @@ def test_full_population_rank_filter_and_feedback(monkeypatch):
     finally:
         with db() as conn:
             conn.execute("DELETE FROM tenders WHERE source_id=%s",(source,))
-            conn.execute("DELETE FROM tender_sources WHERE id=%s",(source,))
+            conn.execute("UPDATE tender_sources SET search_enabled=%s WHERE id=%s",(src["search_enabled"],source))
             conn.execute("DELETE FROM product_identifiers WHERE product_id=%s",(pid,))
             conn.execute("DELETE FROM products WHERE id=%s",(pid,))
             conn.execute("DELETE FROM categories WHERE id=%s",(cat,))

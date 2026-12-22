@@ -214,7 +214,7 @@ def tender_sources():
             j.id AS job_id,j.status AS job_status,j.finished_at,j.error,j.report
             FROM tender_sources s LEFT JOIN LATERAL (
               SELECT * FROM tender_jobs WHERE source_id=s.id ORDER BY id DESC LIMIT 1
-            ) j ON true ORDER BY region,name""").fetchall()
+            ) j ON true WHERE s.in_scope ORDER BY region,name""").fetchall()
     return [{**row,**source_profile(row)} for row in rows]
 
 class TenderSchedule(BaseModel):
@@ -224,7 +224,7 @@ class TenderSchedule(BaseModel):
 def tender_search_switch(source_id:int,data:TenderSchedule,request:Request):
     """Independent master switch; existing tenders are never deleted."""
     with db() as conn:
-        source=conn.execute("SELECT * FROM tender_sources WHERE id=%s FOR UPDATE",(source_id,)).fetchone()
+        source=conn.execute("SELECT * FROM tender_sources WHERE id=%s AND in_scope FOR UPDATE",(source_id,)).fetchone()
         if not source: raise HTTPException(404,'Площадка не найдена.')
         row=conn.execute("""UPDATE tender_sources SET search_enabled=%s,
             next_run_at=CASE WHEN NOT %s THEN NULL
@@ -242,7 +242,7 @@ def tender_search_switch(source_id:int,data:TenderSchedule,request:Request):
 def tender_schedule(source_id:int,data:TenderSchedule,request:Request):
     from berja.tender_collection import ADAPTERS
     with db() as conn:
-        source=conn.execute("SELECT * FROM tender_sources WHERE id=%s FOR UPDATE",(source_id,)).fetchone()
+        source=conn.execute("SELECT * FROM tender_sources WHERE id=%s AND in_scope FOR UPDATE",(source_id,)).fetchone()
         if not source: raise HTTPException(404,'Площадка не найдена.')
         if source['adapter'] not in ADAPTERS: raise HTTPException(409,'Адаптер площадки ещё не реализован.')
         if data.enabled and not source['search_enabled']: raise HTTPException(409,'Сначала включите поиск площадки.')
@@ -258,7 +258,7 @@ def tender_schedule(source_id:int,data:TenderSchedule,request:Request):
 def tender_run(source_id:int,request:Request):
     from berja.tender_collection import ADAPTERS,queue
     with db() as conn:
-        source=conn.execute("SELECT * FROM tender_sources WHERE id=%s FOR UPDATE",(source_id,)).fetchone()
+        source=conn.execute("SELECT * FROM tender_sources WHERE id=%s AND in_scope FOR UPDATE",(source_id,)).fetchone()
         if not source: raise HTTPException(404,'Площадка не найдена.')
         if not source['search_enabled']: raise HTTPException(409,'Поиск этой площадки отключён.')
         if source['adapter'] not in ADAPTERS: raise HTTPException(409,'Адаптер площадки ещё не реализован.')
@@ -279,13 +279,13 @@ def tender_import_template():
 def tender_file_import(source_id:int,request:Request,file:UploadFile=File(...)):
     from berja.tender_file import MAX_FILE,parse_file,save_file
     with db() as conn:
-        source=conn.execute("SELECT * FROM tender_sources WHERE id=%s",(source_id,)).fetchone()
+        source=conn.execute("SELECT * FROM tender_sources WHERE id=%s AND in_scope",(source_id,)).fetchone()
     if not source: raise HTTPException(404,'Площадка не найдена.')
     if not source['search_enabled']: raise HTTPException(409,'Сначала включите поиск площадки.')
     data=file.file.read(MAX_FILE+1)
     records,report=parse_file(file.filename or '',data,source['url'])
     with db() as conn:
-        locked=conn.execute("SELECT * FROM tender_sources WHERE id=%s FOR UPDATE",(source_id,)).fetchone()
+        locked=conn.execute("SELECT * FROM tender_sources WHERE id=%s AND in_scope FOR UPDATE",(source_id,)).fetchone()
         if not locked or not locked['search_enabled'] or locked['url']!=source['url']:
             raise HTTPException(409,'Площадка изменена или отключена. Повторите импорт.')
         if conn.execute("SELECT 1 FROM tender_jobs WHERE source_id=%s AND status IN ('queued','processing')",(source_id,)).fetchone():
@@ -304,7 +304,7 @@ def tender_file_import(source_id:int,request:Request,file:UploadFile=File(...)):
 def tender_jobs():
     with db() as conn:
         return conn.execute("""SELECT j.*,s.name AS source FROM tender_jobs j
-            JOIN tender_sources s ON s.id=j.source_id ORDER BY j.id DESC LIMIT 50""").fetchall()
+            JOIN tender_sources s ON s.id=j.source_id WHERE s.in_scope ORDER BY j.id DESC LIMIT 50""").fetchall()
 
 class TenderInput(BaseModel):
     source_id:int=Field(gt=0)
@@ -316,10 +316,15 @@ class TenderInput(BaseModel):
 
 @app.post('/api/tenders')
 def tender_upsert(data:TenderInput,request:Request):
-    public_url(data.url)
+    from berja.tender_file import source_link
     with db() as conn:
-        if not conn.execute("SELECT 1 FROM tender_sources WHERE id=%s FOR UPDATE",(data.source_id,)).fetchone():
+        source=conn.execute("SELECT * FROM tender_sources WHERE id=%s AND in_scope FOR UPDATE",(data.source_id,)).fetchone()
+        if not source:
             raise HTTPException(404,'Площадка не найдена.')
+        try:
+            source_link(data.url,source['url'])
+        except ValueError:
+            raise HTTPException(422,'Ссылка не относится к выбранной площадке.') from None
         row=conn.execute("""INSERT INTO tenders(source_id,external_id,title,description,url,buyer)
             VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(source_id,external_id) DO UPDATE SET
             title=excluded.title,description=excluded.description,url=excluded.url,buyer=excluded.buyer,updated_at=now()
@@ -333,7 +338,7 @@ def tender_list(offset:int=Query(0,ge=0),scope:Literal['all','open','deadline']=
     pattern='%'+q.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
     with db() as conn:
         rows=conn.execute("""SELECT t.*,s.name AS source FROM tenders t JOIN tender_sources s ON s.id=t.source_id
-            WHERE (%s OR s.search_enabled) AND (%s='all'
+            WHERE s.in_scope AND (%s OR s.search_enabled) AND (%s='all'
                 OR (%s='deadline' AND lower(t.notice_status) IN ('','published','revised') AND t.deadline_on >= (now() AT TIME ZONE 'Asia/Tashkent')::date)
                 OR (%s='open' AND lower(t.notice_status) IN ('published','revised')
                     AND t.deadline_on >= (now() AT TIME ZONE 'Asia/Tashkent')::date))
@@ -371,7 +376,7 @@ class TenderFeedback(BaseModel):
 @app.put('/api/tenders/{id}/feedback')
 def tender_feedback(id:int,data:TenderFeedback,request:Request):
     with db() as conn:
-        if not conn.execute("SELECT 1 FROM tenders WHERE id=%s FOR UPDATE",(id,)).fetchone():
+        if not conn.execute("SELECT 1 FROM tenders t JOIN tender_sources s ON s.id=t.source_id WHERE t.id=%s AND s.in_scope FOR UPDATE OF t",(id,)).fetchone():
             raise HTTPException(404,'Закупка не найдена.')
         if data.decision=='clear':
             conn.execute("DELETE FROM tender_feedback WHERE tender_id=%s",(id,))

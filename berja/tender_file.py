@@ -8,7 +8,6 @@ from zipfile import BadZipFile
 
 from berja.importers import ImportProblem, check_zip, header_key
 from berja.tender_collection import new_report
-from berja.source_registry import WB_REGIONAL_SOURCES
 from berja.webimport import public_url
 
 MAX_FILE = 5 * 1024 * 1024
@@ -47,11 +46,6 @@ def source_link(value, source_url):
             allowed.add("www."+host)
         if host=="xarid.uzex.uz":
             allowed.add("new-xarid.uzex.uz")
-        if source_url in WB_REGIONAL_SOURCES:
-            # Country-specific source links point to the API; tender detail
-            # links belong to the official projects site. A file cannot prove
-            # country membership; the uploader chooses the correct source.
-            allowed={"projects.worldbank.org"}
         # Do not store signed download links, credentials or tokens from files.
         sensitive={"token","access_token","api_key","apikey","key","signature","password","auth","session","sig","x-amz-signature"}
         if (u.hostname not in allowed or not (u.path.strip("/") or u.query)
