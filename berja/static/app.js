@@ -382,9 +382,7 @@ function tenderJobInfo(j){
  }
  if(j.error)body.append(el("small",j.error,status==="cancelled"?"muted":"tender-error"));
  for(const ev of (r.events||[]))body.append(el("small",[ev.code,ev.http_status?"HTTP "+ev.http_status:null,ev.retry_after_seconds!=null?"Повтор не ранее чем через "+ev.retry_after_seconds+" с":null,ev.message,ev.advice].filter(Boolean).join(" · "),ev.severity==="warning"||ev.code==="BAD_SOURCE_URL"?"muted":"tender-error"));
- if(body.childNodes.length)details.append(body);
- else details.remove();
- if(details.isConnected||details.childNodes.length)box.append(details);
+ if(body.childNodes.length){details.append(body);box.append(details)}
  return box
 }
 async function platformsView(token){
