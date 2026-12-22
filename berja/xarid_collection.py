@@ -10,7 +10,6 @@ import re
 from urllib.parse import urlencode
 
 from berja.diagnostics import DiagnosticProblem, event
-from berja.public_procurement import PublicReader
 from berja.tender_collection import clean, invalid, problem, today_uz
 from berja.webimport import fetch
 
@@ -22,6 +21,29 @@ PAGE_SIZE = 300
 MAX_PAGES = 6
 MAX_DETAILS = 40
 JSON_TYPES = ("application/json",)
+REQUEST_DELAY = 1.5
+
+
+class XaridReader:
+    """Call only fixed public Xarid API paths using the same paced HTTP flow as Tender Radar."""
+    def __init__(self, read, check_active):
+        self.read = read
+        self.check_active = check_active
+        self.last = 0.0
+
+    def get(self, url, types, *, reader=None):
+        if not url.startswith(ROOT + "/") or len(url) > 500:
+            raise problem("XARID_URL", "Недопустимый адрес запроса Xarid.")
+        self.check_active()
+        wait = self.last + REQUEST_DELAY - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        self.check_active()
+        self.last = time.monotonic()
+        raw = (reader or self.read)(url, types)
+        if not raw:
+            raise problem("EMPTY_RESPONSE", "Xarid вернул пустой ответ.")
+        return raw
 
 
 def pick(obj, names):
@@ -174,8 +196,8 @@ def parse_detail(raw, listed):
 
 
 def collect_xarid(report, *, reader=None, poster=None, check_active=lambda: None, previous=None):
-    """Read six 300-row ranges and at most 40 detail records per run."""
-    r = PublicReader(ROOT, reader or fetch, check_active)
+    """Read six bounded list ranges and at most 40 refreshed detail records per run."""
+    r = XaridReader(reader or fetch, check_active)
     post = poster or (lambda url, types, body: fetch(url, types, json_body=body))
     by_id = {}
     previous = previous or {}
