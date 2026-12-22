@@ -18,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import uvicorn
 from openpyxl import Workbook
+from PIL import Image, ImageDraw, ImageFont
+import xlwt
 from playwright.sync_api import sync_playwright, expect
 from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
@@ -43,6 +45,29 @@ def xlsx_bytes():
     book.active.append(["Hydraulic pump E2E", "Synthetic E2E", PART, 123])
     buf = BytesIO()
     book.save(buf)
+    return buf.getvalue()
+
+
+def xls_bytes():
+    book = xlwt.Workbook()
+    sheet = book.add_sheet("Parts")
+    for i, header in enumerate(["Name", "Brand", "MPN"]):
+        sheet.write(0, i, header)
+    for i, value in enumerate(["Hydraulic pump legacy E2E", "Synthetic E2E", "ZZ-XLS-001"]):
+        sheet.write(1, i, value)
+    buf = BytesIO()
+    book.save(buf)
+    return buf.getvalue()
+
+
+def scan_bytes():
+    # Raster-only PDF: OCR must actually read the pixels, not the text layer.
+    image = Image.new("RGB", (1500, 500), "white")
+    font = ImageFont.truetype("DejaVuSans.ttf", 52)
+    ImageDraw.Draw(image).text((60, 120), "DTH HAMMER - MODEL TEST 87654",
+                              font=font, fill="black")
+    buf = BytesIO()
+    image.save(buf, format="PDF", resolution=150)
     return buf.getvalue()
 
 
@@ -152,12 +177,24 @@ def scenario(page, url):
     assert offer["price"] is None  # no automatic unverified price
     check("XLSX local extraction, auto approval, dedup, no automatic price")
 
+    legacy = upload("E2E XLS", "legacy.xls", xls_bytes(), "application/vnd.ms-excel")
+    assert legacy["counts"] == {"approved": 1}, legacy
+    assert legacy["rows"][0]["payload"]["identifier"] == "ZZ-XLS-001"
+    check("legacy XLS local extraction and auto approval")
+
     pdf = upload("E2E PDF", "demo.pdf", pdf_bytes(), "application/pdf")
     assert pdf["counts"] == {"pending": 1}
     assert pdf["rows"][0]["method"] == "pdf_text"
     candidates = api("candidates?job_id=" + str(pdf["job"]["id"]))
     assert "PD100" in candidates[0]["raw"]["text"]
     check("private PDF text extraction and review (not automatic product recognition)")
+
+    scan = upload("E2E Scan", "scan.pdf", scan_bytes(), "application/pdf")
+    assert scan["counts"] == {"pending": 1}, scan
+    assert scan["rows"][0]["method"] == "ocr"
+    scans = api("candidates?job_id=" + str(scan["job"]["id"]))
+    assert "87654" in scans[0]["raw"]["text"]
+    check("real local OCR on raster-only PDF, no external AI")
 
     broken = upload("E2E Broken", "bad.xlsx", b"not an Excel file",
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -254,14 +291,23 @@ def scenario(page, url):
               "submission_deadline_date": (now + timedelta(days=10)).isoformat(),
               "submission_deadline_time": "15:00", "contact_organization": "Synthetic buyer"}
     def collect(raw):
-        wb.get_by_role("button", name="Собрать сейчас").click()
-        expect(wb.get_by_role("button", name="Собрать сейчас")).to_be_disabled()
+        # Disabled immediately on click does not mean the HTTP transaction has
+        # committed. Observe the successful response before claiming the job.
+        with page.expect_response(lambda r: r.url.endswith(
+                f"/api/tender-sources/{source['id']}/run") and r.request.method == "POST") as queued:
+            wb.get_by_role("button", name="Собрать сейчас").click()
+        assert queued.value.status == 201, queued.value.text()
+        queued_id = queued.value.json()["id"]
+        assert api("tender-jobs")[0]["id"] == queued_id
+        assert api("tender-jobs")[0]["status"] == "queued"
         with patch("berja.tender_collection.fetch", return_value=json.dumps(
                 {"total": 1, "os": "0", "procnotices": [raw]}).encode()):
             assert run_once()
         refresh()
         expect(wb.get_by_role("button", name="Собрать сейчас")).to_be_enabled()
-        return api("tender-jobs")[0]
+        result = api("tender-jobs")[0]
+        assert result["id"] == queued_id
+        return result
     assert collect(notice)["report"]["inserted"] == 1
     lot = page.get_by_role("row").filter(has_text=notice["bid_description"])
     expect(lot.get_by_text("90", exact=True)).to_be_visible()
@@ -269,7 +315,10 @@ def scenario(page, url):
     assert collect(notice)["report"]["unchanged"] == 1
     assert collect({**notice, "notice_status": "Cancelled"})["report"]["updated"] == 1
     assert not api("tenders?scope=open")
-    wb.get_by_role("button", name="Каждые 24 часа").click()
+    with page.expect_response(lambda r: r.url.endswith(
+            f"/api/tender-sources/{source['id']}/schedule") and r.request.method == "PUT") as scheduled:
+        wb.get_by_role("button", name="Каждые 24 часа").click()
+    assert scheduled.value.ok
     expect(wb.get_by_role("button", name="Отключить автосбор")).to_be_visible()
     with patch("berja.tender_collection.fetch", side_effect=DiagnosticProblem(
             "Synthetic rate limit", code="HTTP_429", http_status=429, advice="Повторите позже.")):
@@ -292,6 +341,12 @@ def main():
         os.environ["BERJA_SETTINGS_DIR"] = settings
         migrate()
         migrate()
+        try:
+            require_empty_test_db()
+        except RuntimeError:
+            check("test runner rejects existing database")
+        else:
+            raise AssertionError("Empty database guard failed")
         server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=18347, log_level="error"))
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()
