@@ -74,6 +74,13 @@ def fetch(url, types, *, json_body=None):
     try:
         target=(u.path or '/')+('?' + u.query if u.query else '')
         headers={'User-Agent':AGENT,'Accept':', '.join(types),'Accept-Encoding':'identity'}
+        if u.hostname=='xarid-api-prequest.uzex.uz':
+            headers.update({
+                'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                'Accept':'application/json, text/plain, */*',
+                'Origin':'https://xarid.uzex.uz',
+                'Referer':'https://xarid.uzex.uz/',
+            })
         if json_body is None:
             conn.request('GET',target,headers=headers)
         else:
