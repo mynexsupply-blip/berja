@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 import json
 import re
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from berja.diagnostics import DiagnosticProblem, event
 from berja.tender_collection import clean, invalid, problem, today_uz
@@ -97,6 +98,14 @@ def parse_list(raw, start, end):
 
 
 def local_datetime(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            seconds = value / 1000 if value > 10**12 else value
+            return datetime.fromtimestamp(seconds, ZoneInfo("Asia/Tashkent"))
+        except (OverflowError, OSError, ValueError):
+            return None
     if isinstance(value, str):
         value = value.strip()
         for pattern in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S",
@@ -182,8 +191,11 @@ def parse_detail(raw, listed):
     if published and deadline and deadline < published:
         raise ValueError("BAD_DATE_ORDER")
     status = clean(pick(detail, ("statusName", "status_name", "statusText", "status")) or "", 100)
-    cost, currency = money(pick(detail, ("startCost", "start_cost", "totalCost", "cost", "amount", "sum"))
-                           or pick(listed, ("startCost", "start_cost", "totalCost", "cost", "amount", "sum")))
+    cost, _ = money(pick(detail, ("startCost", "start_cost", "totalCost", "cost", "amount", "sum"))
+                       or pick(listed, ("startCost", "start_cost", "totalCost", "cost", "amount", "sum")))
+    currency_name = clean(pick(detail, ("currencyName", "currency_name", "currency")) or
+                          pick(listed, ("currencyName", "currency_name", "currency")) or "UZS", 20)
+    currency = "UZS" if re.search(r"(?i)uzs|сум|сўм|so.?m", currency_name) else currency_name
     buyer = clean(pick(detail, ("customerName", "customer_name", "organizationName", "companyName", "buyerName")) or
                   pick(listed, ("customerName", "customer_name", "organizationName", "companyName")) or "", 500)
     region = clean(pick(detail, ("customerRegionName", "customer_region_name", "regionName", "region_name")) or
