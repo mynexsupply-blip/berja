@@ -420,14 +420,8 @@ async function platformsView(token){
  };
  const sourceState={ready:"Адаптер готов",limited:"Ограниченный охват",needs_channel:"Нужен канал данных",access_issue:"Требуется проверка доступа",js_only:"Динамический сайт",permission:"Нужно разрешение",licensed:"Лицензируемый API"};
  const platformLabel=s=>add(el("div",null,"source-control"),resultLink(s.url,s.name)||el("span",s.name),s.official_successor_url?resultLink(s.official_successor_url,"Новый адрес оператора"):null,tag(sourceState[s.integration_state]||"Не проверено",s.integration_state==="ready"?"good":s.integration_state==="limited"?"warn":""),el("small",s.integration_note||"","muted"));
- const platforms=resultSection("Подключение площадок",table(["Площадка","Регион","Поиск","Автосбор","Закупок","Последний сбор","Действия"],workingSources.map(s=>[platformLabel(s),s.region,searchSwitch(s),tag(!s.search_enabled?(s.enabled?"Пауза":"Выключен"):s.enabled?"Включён":"Вручную",s.enabled&&s.search_enabled?"good":""),s.tender_count,tenderJobInfo(s),actions(s)])));
- platforms.id="tender-platforms";
- const platformMetrics=add(el("div",null,"result-metrics platform-metrics"),resultMetric("Площадки в работе",workingSources.length),resultMetric("Ограниченные каналы",workingSources.filter(s=>s.integration_state==="limited").length),resultMetric("Поиск включён",selected.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length));
- platforms.insertBefore(platformMetrics,platforms.lastChild);
- platforms.insertBefore(el("p","Показаны площадки с реализованным рабочим или ограниченным каналом сбора. Площадки без адаптера и с подтверждённой сетевой проблемой скрыты; ранее собранные закупки и история не удаляются. Xarid и E-Birja получают часть лотов через TenderInfo. Tender MC использует прямой список Shaffof Xarid с резервом TenderInfo. Их отдельные переключатели и задания объединяют общие карточки без дублей.","muted"),platforms.lastChild);
-
- const tableNode=platforms.querySelector("table");
- if(tableNode)platformBox.append(tableNode);
+ const platformTable=table(["Площадка","Регион","Поиск","Автосбор","Закупок","Последний сбор","Действия"],workingSources.map(s=>[platformLabel(s),s.region,searchSwitch(s),tag(!s.search_enabled?(s.enabled?"Пауза":"Выключен"):s.enabled?"Включён":"Вручную",s.enabled&&s.search_enabled?"good":""),s.tender_count,tenderJobInfo(s),actions(s)]));
+ if(platformTable)platformBox.append(platformTable);
  else platformBox.append(el("p","Нет подключённых площадок с доступным сбором.","empty"));
  workspace.append(platformBox);
  const history=el("section",null,"surface result-section");
