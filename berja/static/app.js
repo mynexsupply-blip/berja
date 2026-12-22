@@ -390,7 +390,9 @@ async function tenderView(token){
  const rows=data.rows,counts=data.counts;
  heading("Тендеры","Релевантные закупки по вашему действующему ассортименту",add(el("div",null,"row"),
    button("Площадки",()=>document.getElementById("tender-platforms")?.scrollIntoView({behavior:"smooth"})),button("Обновить",render)));
- const ready=sources.filter(s=>s.adapter),selected=sources.filter(s=>s.search_enabled),active=ready.filter(s=>s.enabled&&s.search_enabled),running=sources.filter(s=>["queued","processing"].includes(s.job_status));
+ const usable=s=>Boolean(s.adapter)&&["ready","limited"].includes(s.integration_state);
+ const workingSources=sources.filter(usable);
+ const ready=workingSources,selected=workingSources.filter(s=>s.search_enabled),active=workingSources.filter(s=>s.enabled&&s.search_enabled),running=sources.filter(s=>["queued","processing"].includes(s.job_status));
  const priorityCard=(key,label,count)=>{
    const b=button("",()=>{tenderPriority=key;offset=0;render()},"rank-card "+key+(tenderPriority===key?" selected":""));
    b.setAttribute("aria-label","Фильтр: "+label);
@@ -430,11 +432,11 @@ async function tenderView(token){
  };
  const sourceState={ready:"Адаптер готов",limited:"Ограниченный охват",needs_channel:"Нужен канал данных",access_issue:"Требуется проверка доступа",js_only:"Динамический сайт",permission:"Нужно разрешение",licensed:"Лицензируемый API"};
  const platformLabel=s=>add(el("div",null,"source-control"),resultLink(s.url,s.name)||el("span",s.name),s.official_successor_url?resultLink(s.official_successor_url,"Новый адрес оператора"):null,tag(sourceState[s.integration_state]||"Не проверено",s.integration_state==="ready"?"good":s.integration_state==="limited"?"warn":""),el("small",s.integration_note||"","muted"));
- const platforms=resultSection("Подключение площадок",table(["Площадка","Регион","Поиск","Автосбор","Закупок","Последний сбор","Действия"],[...sources].sort((a,b)=>Number(!!b.adapter)-Number(!!a.adapter)).map(s=>[platformLabel(s),s.region,searchSwitch(s),s.adapter?tag(!s.search_enabled?(s.enabled?"Пауза":"Выключен"):s.enabled?"Включён":"Вручную",s.enabled&&s.search_enabled?"good":""):tag("Не подключена"),s.tender_count,tenderJobInfo(s),actions(s)])));
+ const platforms=resultSection("Подключение площадок",table(["Площадка","Регион","Поиск","Автосбор","Закупок","Последний сбор","Действия"],workingSources.map(s=>[platformLabel(s),s.region,searchSwitch(s),tag(!s.search_enabled?(s.enabled?"Пауза":"Выключен"):s.enabled?"Включён":"Вручную",s.enabled&&s.search_enabled?"good":""),s.tender_count,tenderJobInfo(s),actions(s)])));
  platforms.id="tender-platforms";
- const platformMetrics=add(el("div",null,"result-metrics platform-metrics"),resultMetric("Реестр площадок",sources.length),resultMetric("Адаптеры готовы",ready.length),resultMetric("Ожидают подключения",sources.length-ready.length),resultMetric("Поиск включён",selected.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length));
+ const platformMetrics=add(el("div",null,"result-metrics platform-metrics"),resultMetric("Площадки в работе",workingSources.length),resultMetric("Ограниченные каналы",workingSources.filter(s=>s.integration_state==="limited").length),resultMetric("Поиск включён",selected.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length));
  platforms.insertBefore(platformMetrics,platforms.lastChild);
- platforms.insertBefore(el("p","Только согласованные площадки Узбекистана (World Bank — с фильтром Uzbekistan). Готовность адаптера не означает успешный сбор на VPS. Проверка доступности: 22.12.2026, внешняя среда. Xarid и E-Birja получают часть лотов через TenderInfo. Tender MC использует прямой список Shaffof Xarid с резервом TenderInfo. У них отдельные переключатели и задания, но общие карточки (счётчики площадок могут пересекаться). В общем списке они не дублируются; при включённом TenderInfo его карточки видны независимо от переключателей этих площадок.","muted"),platforms.lastChild);
+ platforms.insertBefore(el("p","Показаны площадки с реализованным рабочим или ограниченным каналом сбора. Площадки без адаптера и с подтверждённой сетевой проблемой скрыты; ранее собранные закупки и история не удаляются. Xarid и E-Birja получают часть лотов через TenderInfo. Tender MC использует прямой список Shaffof Xarid с резервом TenderInfo. Их отдельные переключатели и задания объединяют общие карточки без дублей.","muted"),platforms.lastChild);
  const search=el("input");search.type="search";search.placeholder="Название, позиция, заказчик или номер";search.value=query;
  const select=(options,value,label)=>{
    const n=el("select");n.setAttribute("aria-label",label);
@@ -470,7 +472,8 @@ async function tenderView(token){
  const cats=[["","Все категории"],...data.categories.map(c=>[c,c])];
  if(tenderCategory&&!data.categories.includes(tenderCategory))cats.push([tenderCategory,tenderCategory+" (отключена)"]);
  const category=select(cats,tenderCategory,"Категория");
- const source=select([["","Все площадки"],...sources.map(s=>[String(s.id),s.name])],tenderSource,"Площадка");
+ const filterSources=sources.filter(s=>usable(s)||Number(s.tender_count)>0);
+ const source=select([["","Все рабочие площадки"],...filterSources.map(s=>[String(s.id),usable(s)?s.name:s.name+" — сохранённые лоты"])],tenderSource,"Площадка");
  const sorting=select([["priority","Сначала релевантные"],["newest","Сначала новые"],["deadline","Ближайший срок"]],tenderSort,"Сортировка");
  const apply=()=>{
    query=search.value;tenderScope=scope.value;tenderPriority=priorities.value;tenderCategory=category.value;
