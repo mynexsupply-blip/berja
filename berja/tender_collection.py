@@ -19,7 +19,7 @@ FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_nam
 PAGE_SIZE = 1000
 MAX_PAGES = 20
 MAX_SECONDS = 240
-ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja", "tenderinfo_mc"}
+ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja", "shaffof_public"}
 ACTIVE_STATUSES = {"published", "revised"}
 NOTICE_TYPES = {"invitation for bids", "request for bids", "request for quotations",
                 "request for expression of interest", "request for expressions of interest",
@@ -249,6 +249,66 @@ def persist(conn, source_id, data, report):
             report["unchanged"] += 1
 
 
+def persist_tenderinfo(conn, source_id, data, report):
+    """Don't overwrite direct Shaffof facts with a summary from TenderInfo."""
+    from berja.shaffof_collection import mc_link_id
+    from berja.public_procurement import ORIGINS
+    mc=conn.execute("SELECT id FROM tender_sources WHERE in_scope AND url='https://tender.mc.uz' AND adapter='shaffof_public'").fetchone()
+    other=[]
+    for row in data:
+        if not mc or row.get("origin_name")!=ORIGINS["shaffof"][0]:
+            other.append(row);continue
+        direct=conn.execute("""SELECT * FROM tenders WHERE source_id=%s AND external_id=%s
+            AND ingest_method='collector' FOR UPDATE""",(mc["id"],row["external_id"])).fetchone()
+        if not direct or not mc_link_id(direct["url"]) or not direct["url"].startswith("https://shaffofxarid.uz/"):
+            other.append(row);continue
+        if row.get("origin_url") and mc_link_id(row["origin_url"])!=mc_link_id(direct["url"]):
+            invalid(report,"DUPLICATE_CONFLICT");report["partial"]=True;continue
+        is_new=direct["tenderinfo_url"]!=row["url"]
+        conn.execute("UPDATE tenders SET tenderinfo_url=%s,tenderinfo_seen_at=now() WHERE id=%s",
+                     (row["url"],direct["id"]))
+        report["updated" if is_new else "unchanged"]+=1
+        report["shared_matched"]=report.get("shared_matched",0)+1
+    persist(conn,source_id,other,report)
+
+
+def persist_shaffof(conn, source_id, ti_id, data, report):
+    """Promote an exact TenderInfo match without replacing its ID or feedback."""
+    from berja.shaffof_collection import mc_link_id
+    from berja.public_procurement import ORIGINS,TI
+    confirmed=[]
+    for row in data:
+        ident=row["external_id"]
+        direct=conn.execute("SELECT * FROM tenders WHERE source_id=%s AND external_id=%s FOR UPDATE",
+                            (source_id,ident)).fetchone()
+        proxy=conn.execute("""SELECT * FROM tenders WHERE source_id=%s AND external_id=%s
+            AND ingest_method='collector' AND origin_name=%s AND url=%s FOR UPDATE""",
+            (ti_id,ident,ORIGINS["shaffof"][0],TI+"/lot/"+ident)).fetchone()
+        # A manually supplied or ambiguous same-ID card is never silently merged.
+        if direct and (direct["ingest_method"]!="collector" or
+                       mc_link_id(direct["url"])!=mc_link_id(row["url"]) or proxy):
+            invalid(report,"DUPLICATE_CONFLICT");report["partial"]=True;continue
+        if proxy:
+            if proxy["origin_url"] and mc_link_id(proxy["origin_url"])!=mc_link_id(row["url"]):
+                invalid(report,"DUPLICATE_CONFLICT");report["partial"]=True;continue
+            conn.execute("""UPDATE tenders SET source_id=%s,tenderinfo_url=url,
+                tenderinfo_seen_at=last_seen_at WHERE id=%s""",(source_id,proxy["id"]))
+            report["promoted"]=report.get("promoted",0)+1
+        persist(conn,source_id,[row],report)
+        confirmed.append(ident)
+    # A missing record is not proven closed. Do not present old records
+    # as confirmed active after a new successful snapshot failed to see them.
+    unconfirm_shaffof(conn,source_id,confirmed,report)
+
+
+def unconfirm_shaffof(conn,source_id,confirmed,report):
+    n=conn.execute("""UPDATE tenders SET notice_status='',updated_at=now()
+        WHERE source_id=%s AND ingest_method='collector' AND notice_status='published'
+        AND url ~ '^https://shaffofxarid[.]uz/tender/(tenders|best-offer|invitation)/[0-9]{1,25}$'
+        AND NOT (external_id=ANY(%s))""",(source_id,confirmed)).rowcount
+    if n:report["unconfirmed"]=n
+
+
 def run_once():
     enqueue_due()
     job = claim()
@@ -257,6 +317,8 @@ def run_once():
     report = new_report()
     source=None
     storage_source_id=job["source_id"]
+    ti_lock_id=None
+    write_mode="normal"
     try:
         with db() as conn:
             source = conn.execute("SELECT * FROM tender_sources WHERE id=%s AND in_scope",(job["source_id"],)).fetchone()
@@ -299,7 +361,38 @@ def run_once():
             def score(row):
                 return max((h["weight"] for h in matcher.match(row["title"])),default=0)
             data=collect_tanlo(report,check_active=check_active,score=score,previous=previous)
-        elif source["adapter"] in {"tenderinfo_public","tenderinfo_xarid","tenderinfo_ebirja","tenderinfo_mc"}:
+        elif source["adapter"]=="shaffof_public":
+            if source["url"]!="https://tender.mc.uz":
+                raise problem("ORIGIN_MISMATCH","Канал не соответствует утверждённой площадке.")
+            from berja.shaffof_collection import collect_shaffof
+            from berja.public_procurement import collect_tenderinfo,TI
+            from berja.search_dictionary import Matcher,vocabulary
+            with db() as conn:
+                canonical=conn.execute("SELECT id FROM tender_sources WHERE url=%s AND in_scope AND adapter='tenderinfo_public'",(TI,)).fetchone()
+                if not canonical:raise problem("NO_ADAPTER","Канонический источник TenderInfo недоступен.")
+                ti_lock_id=canonical["id"]
+            try:
+                data=collect_shaffof(report,check_active=check_active)
+                write_mode="shaffof"
+            except DiagnosticProblem as exc:
+                if exc.code=="SEARCH_DISABLED":raise
+                # Use the already approved indirect channel if the direct
+                # endpoint cannot provide even one page; never bypass a block.
+                report["direct_failure"]=exc.code
+                event(report,exc,"https://api.shaffofxarid.uz",severity="warning")
+                report["partial"]=True
+                report["direct_channel"]=False
+                storage_source_id=ti_lock_id
+                with db() as conn:
+                    matcher=Matcher(vocabulary(conn))
+                    previous={r["external_id"]:r["origin_checked_at"] for r in conn.execute(
+                        "SELECT external_id,origin_checked_at FROM tenders WHERE source_id=%s AND origin_url<>''",
+                        (ti_lock_id,)).fetchall()}
+                def score(row):
+                    return max((h["weight"] for h in matcher.match(row["title"])),default=0)
+                data=collect_tenderinfo(report,check_active=check_active,score=score,previous=previous,origin="shaffof")
+                write_mode="tenderinfo"
+        elif source["adapter"] in {"tenderinfo_public","tenderinfo_xarid","tenderinfo_ebirja"}:
             from berja.public_procurement import collect_tenderinfo, ORIGIN_CHANNELS, TI
             from berja.search_dictionary import Matcher,vocabulary
             with db() as conn:
@@ -319,13 +412,15 @@ def run_once():
                 return max((h["weight"] for h in matcher.match(row["title"])),default=0)
             data=collect_tenderinfo(report,check_active=check_active,score=score,previous=previous,
                                     origin=target[1] if target else None)
+            write_mode="tenderinfo"
         with db() as conn:
             # Serialize writes to the shared TenderInfo store even when
             # separate origin jobs run concurrently. The canonical switch
             # can be off: the targeted job owns its independent permission.
-            if storage_source_id!=job["source_id"]:
+            lock_id=ti_lock_id or (storage_source_id if storage_source_id!=job["source_id"] else None)
+            if lock_id and lock_id!=job["source_id"]:
                 canonical=conn.execute("SELECT in_scope,adapter FROM tender_sources WHERE id=%s FOR UPDATE",
-                                       (storage_source_id,)).fetchone()
+                                       (lock_id,)).fetchone()
                 if not canonical or not canonical["in_scope"] or canonical["adapter"]!="tenderinfo_public":
                     raise problem("NO_ADAPTER","Канонический источник TenderInfo недоступен.")
             # Lock source before job, in the same order as the master switch.
@@ -333,7 +428,14 @@ def run_once():
             locked=conn.execute("SELECT status FROM tender_jobs WHERE id=%s FOR UPDATE",(job["id"],)).fetchone()
             if not current or not current["in_scope"] or not current["search_enabled"] or locked["status"] != "processing":
                 return True
-            persist(conn,storage_source_id,data,report)
+            if write_mode=="shaffof":
+                persist_shaffof(conn,storage_source_id,ti_lock_id,data,report)
+            elif write_mode=="tenderinfo":
+                persist_tenderinfo(conn,storage_source_id,data,report)
+                if source["adapter"]=="shaffof_public":
+                    unconfirm_shaffof(conn,job["source_id"],[],report)
+            else:
+                persist(conn,storage_source_id,data,report)
             conn.execute("UPDATE tender_jobs SET status=%s,report=%s,finished_at=now() WHERE id=%s",
                          ("partial" if report["partial"] else "complete",jsonb(report),job["id"]))
     except Exception as exc:
@@ -342,6 +444,8 @@ def run_once():
                           "Проверьте журнал worker и повторите сбор.")
         # The transaction rolls back on persistence failure; do not claim committed writes.
         report.update(inserted=0,updated=0,unchanged=0)
+        for key in ("promoted","shared_matched","unconfirmed"):
+            if key in report:report[key]=0
         event(report,exc,API if source and source["adapter"]=="world_bank" else "")
         with db() as conn:
             conn.execute("""UPDATE tender_jobs SET status='failed',error=%s,report=%s,finished_at=now()

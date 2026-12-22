@@ -22,7 +22,7 @@ def test_exact_scope_is_consistent():
     assert APPROVED_SOURCE_URLS == EXPECTED
     assert set(OFFICIAL_SUCCESSORS) == {"https://tender.mc.uz", "https://cooperation.uz"}
     assert not set(OFFICIAL_SUCCESSORS.values()) & APPROVED_SOURCE_URLS
-    assert ADAPTERS == {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja", "tenderinfo_mc"}
+    assert ADAPTERS == {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja", "shaffof_public"}
     migration = (Path(__file__).resolve().parents[1] / "migrations/015_uzbekistan_only.sql").read_text()
     assert set(re.findall(r"'(https://[^']+)'", migration)) == EXPECTED
 

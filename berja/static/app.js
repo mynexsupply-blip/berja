@@ -349,6 +349,9 @@ function tenderJobInfo(j){
    for(const entry of r.invalid_rows)invalid.append(el("small","Строка "+entry.row+": "+(reasons[entry.reason]||entry.reason),"muted"));
    box.append(invalid)
  }
+ if(r.direct_channel)box.append(el("small","Прямой список Shaffof Xarid","muted"));
+ if(r.promoted||r.shared_matched||r.unconfirmed)box.append(el("small","Связано карточек: "+((r.promoted||0)+(r.shared_matched||0))+" · Статус не подтверждён: "+(r.unconfirmed||0),"muted"));
+ if(r.direct_failure)box.append(el("small","Прямой канал: "+r.direct_failure+" · резерв TenderInfo","muted"));
  if(r.tenderinfo_origin)box.append(el("small","Канал TenderInfo: "+r.tenderinfo_origin,"muted"));
  if(r.lists){
    const listInfo=add(el("details"),el("summary","Списки TenderInfo"));
@@ -431,7 +434,7 @@ async function tenderView(token){
  platforms.id="tender-platforms";
  const platformMetrics=add(el("div",null,"result-metrics platform-metrics"),resultMetric("Реестр площадок",sources.length),resultMetric("Адаптеры готовы",ready.length),resultMetric("Ожидают подключения",sources.length-ready.length),resultMetric("Поиск включён",selected.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length));
  platforms.insertBefore(platformMetrics,platforms.lastChild);
- platforms.insertBefore(el("p","Только согласованные площадки Узбекистана (World Bank — с фильтром Uzbekistan). Готовность адаптера не означает успешный сбор на VPS. Проверка доступности: 22.12.2026, внешняя среда. Xarid, E-Birja и Tender MC получают часть лотов через TenderInfo. У них отдельные переключатели и задания, но общие карточки (счётчики площадок могут пересекаться). В общем списке они не дублируются; при включённом TenderInfo его карточки видны независимо от переключателей этих площадок.","muted"),platforms.lastChild);
+ platforms.insertBefore(el("p","Только согласованные площадки Узбекистана (World Bank — с фильтром Uzbekistan). Готовность адаптера не означает успешный сбор на VPS. Проверка доступности: 22.12.2026, внешняя среда. Xarid и E-Birja получают часть лотов через TenderInfo. Tender MC использует прямой список Shaffof Xarid с резервом TenderInfo. У них отдельные переключатели и задания, но общие карточки (счётчики площадок могут пересекаться). В общем списке они не дублируются; при включённом TenderInfo его карточки видны независимо от переключателей этих площадок.","muted"),platforms.lastChild);
  const search=el("input");search.type="search";search.placeholder="Название, позиция, заказчик или номер";search.value=query;
  const select=(options,value,label)=>{
    const n=el("select");n.setAttribute("aria-label",label);
@@ -489,6 +492,7 @@ async function tenderView(token){
      if(t.origin_url){const original=resultLink(t.origin_url,"Открыть оригинал (ссылка из агрегатора)");if(original)node.append(original)}
      node.append(el("small",t.origin_checked_at?"Сведения из агрегатора на "+new Date(t.origin_checked_at).toLocaleString("ru-RU")+"; сверить в оригинале.":"Подробная карточка ещё не получена.","muted"))
    }
+   if(t.tenderinfo_url){const alias=resultLink(t.tenderinfo_url,"Также найдено в TenderInfo");if(alias)node.append(alias)}
    if(t.budget_amount&&t.budget_currency){
      const parts=String(t.budget_amount).split(".");
      const integer=parts[0].replace(/\B(?=(\d{3})+(?!\d))/g," ");

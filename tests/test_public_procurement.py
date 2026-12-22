@@ -239,9 +239,15 @@ def test_targeted_channels_share_cards_visibility_and_feedback(monkeypatch):
     client=TestClient(app,headers={"X-Berja-Request":"1"})
     client.auth=("admin","test-only-origin-channels-password-123")
     sources={s["adapter"]:s for s in client.get("/api/tender-sources").json() if s["adapter"]}
-    ti,xarid,ebirja,mc=(sources[k] for k in ("tenderinfo_public","tenderinfo_xarid","tenderinfo_ebirja","tenderinfo_mc"))
+    ti,xarid,ebirja,mc=(sources[k] for k in ("tenderinfo_public","tenderinfo_xarid","tenderinfo_ebirja","shaffof_public"))
     assert not xarid["enabled"] and not ebirja["enabled"] and not mc["enabled"]
-    assert xarid["integration_state"]==ebirja["integration_state"]==mc["integration_state"]=="limited"
+    assert xarid["integration_state"]==ebirja["integration_state"]=="limited"
+    assert mc["integration_state"]=="ready"
+    # Exercise the explicit fallback path for the same source.
+    from berja import shaffof_collection as sh
+    def unavailable(*a,**k):
+        raise DiagnosticProblem("Unavailable",code="HTTP_503",http_status=503)
+    monkeypatch.setattr(sh,"collect_shaffof",unavailable)
     assert mc["official_successor_url"]=="https://shaffofxarid.uz"
     x=pp.ORIGINS["uzex-auksion"][0]
     e=pp.ORIGINS["ebirja"][0]

@@ -159,7 +159,7 @@ def parse_tenderinfo_detail(raw,row):
         u=urlsplit(link)
         # The published detail links use these two verified lot routes.
         route=(r"/tender-list/tender/[0-9]{1,25}/view" if u.hostname=="tender.mc.uz"
-               else r"/tender/tenders/[0-9]{1,25}")
+               else r"/tender/(?:tenders|best-offer|invitation)/[0-9]{1,25}")
         if not re.fullmatch(route,u.path) or u.fragment:
             link=""
     if not link:
