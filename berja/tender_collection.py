@@ -19,7 +19,7 @@ FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_nam
 PAGE_SIZE = 1000
 MAX_PAGES = 20
 MAX_SECONDS = 240
-ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja", "shaffof_public"}
+ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja", "shaffof_public", "cooperation_public"}
 ACTIVE_STATUSES = {"published", "revised"}
 NOTICE_TYPES = {"invitation for bids", "request for bids", "request for quotations",
                 "request for expression of interest", "request for expressions of interest",
@@ -339,6 +339,19 @@ def run_once():
         elif source["adapter"]=="hayot_public":
             from berja.hayot_collection import collect_hayot
             data = collect_hayot(report,check_active=check_active)
+        elif source["adapter"]=="cooperation_public":
+            if source["url"]!="https://new.cooperation.uz":
+                raise problem("ORIGIN_MISMATCH","Канал не соответствует новому Кооперационному порталу.")
+            from berja.cooperation_collection import collect_cooperation
+            from berja.search_dictionary import Matcher,vocabulary
+            with db() as conn:
+                matcher=Matcher(vocabulary(conn))
+                previous={r["external_id"]:r["detail_checked_at"] for r in conn.execute(
+                    "SELECT external_id,detail_checked_at FROM tenders WHERE source_id=%s AND detail_checked_at IS NOT NULL",
+                    (job["source_id"],)).fetchall()}
+            def score(row):
+                return max((h["weight"] for h in matcher.match(row["title"])),default=0)
+            data=collect_cooperation(report,check_active=check_active,score=score,previous=previous)
         elif source["adapter"]=="etender_public":
             from berja.etender_collection import collect_etender
             from berja.search_dictionary import Matcher,vocabulary
