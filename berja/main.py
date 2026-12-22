@@ -4,6 +4,7 @@ import hmac
 import os
 import re
 import time
+from datetime import date
 from pathlib import Path
 from typing import Literal
 
@@ -351,7 +352,7 @@ def xarid_relay(data:XaridRelayBatch,request:Request):
             expected=f'https://xarid.uzex.uz/request-proposal/3/detail/{record.external_id}'
             if record.url!=expected:
                 raise HTTPException(422,'Ссылка Xarid не совпадает с ID лота.')
-            if record.deadline_local_time and not re.fullmatch(r'(?:[01]\\d|2[0-3]):[0-5]\\d',record.deadline_local_time):
+            if record.deadline_local_time and not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',record.deadline_local_time):
                 raise HTTPException(422,'Неверное местное время окончания.')
             rows.append({
                 'external_id':record.external_id,'title':record.title,'description':record.description,
