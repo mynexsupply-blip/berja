@@ -65,3 +65,7 @@
 .tender-title{min-width:240px;max-width:350px}
 .tender-filter input{flex:1;min-width:220px}
 .tender-filter select{width:auto}
+.knowledge-title,.knowledge-evidence{white-space:normal;overflow-wrap:anywhere;min-width:220px;max-width:400px}
+.knowledge-evidence{padding:8px 0;border-bottom:1px solid var(--line)}
+.knowledge-evidence p{margin:5px 0}
+.knowledge-title small,.knowledge-evidence small{display:block;margin-top:4px}

@@ -153,6 +153,43 @@ def import_dashboard(days:int=Query(7,ge=1,le=90)):
             ORDER BY (j.status='failed') DESC NULLS LAST,s.id DESC LIMIT 100""").fetchall()
         return {"days":days,"totals":totals,"queue":queue,"sources":sources}
 
+@app.get('/api/knowledge')
+def knowledge_list(q:str=Query('',max_length=200),kind:Literal['all','manufacturer','supplier','series','model','part','term']='all',offset:int=Query(0,ge=0)):
+    pattern='%'+q.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
+    with db() as conn:
+        where="""WHERE (%s='all' OR kind=%s) AND (name ILIKE %s OR code ILIKE %s OR brand ILIKE %s OR aliases::text ILIKE %s OR description ILIKE %s)"""
+        args=(kind,kind,*([pattern]*5))
+        total=conn.execute("SELECT count(*) AS n FROM knowledge_entries "+where,args).fetchone()['n']
+        rows=conn.execute("SELECT * FROM knowledge_entries "+where+" ORDER BY CASE kind WHEN 'manufacturer' THEN 0 WHEN 'supplier' THEN 1 WHEN 'series' THEN 2 WHEN 'model' THEN 3 WHEN 'term' THEN 4 ELSE 5 END,brand,code,id LIMIT 100 OFFSET %s",(*args,offset)).fetchall()
+        counts=conn.execute("SELECT kind,count(*) AS n,count(*) FILTER (WHERE enabled) AS enabled FROM knowledge_entries GROUP BY kind").fetchall()
+    return {'total':total,'rows':rows,'counts':counts}
+
+@app.post('/api/knowledge/import')
+def knowledge_import(request:Request,file:UploadFile=File(...)):
+    from berja.knowledge import Pack,apply_pack
+    raw=file.file.read(MAX_BYTES+1)
+    if len(raw)>MAX_BYTES: raise HTTPException(413,'Пакет больше 20 МБ.')
+    try: pack=Pack.model_validate_json(raw)
+    except ValidationError as exc:
+        loc=exc.errors(include_input=False,include_url=False,include_context=False)[0].get('loc',())
+        position=loc[1]+1 if len(loc)>1 and loc[0]=='entries' and isinstance(loc[1],int) else None
+        raise HTTPException(422,'Некорректный пакет базы знаний'+(f' (запись №{position})' if position else '')+'. Ожидается BERJA JSON v1.') from None
+    with db() as conn:
+        report=apply_pack(conn,pack)
+        audit(conn,request.state.actor,'import','knowledge_entries',0,report)
+    return report
+
+class KnowledgeToggle(BaseModel):
+    enabled:bool
+
+@app.put('/api/knowledge/{id}/enabled')
+def knowledge_toggle(id:int,data:KnowledgeToggle,request:Request):
+    with db() as conn:
+        row=conn.execute("UPDATE knowledge_entries SET enabled=%s,updated_at=now() WHERE id=%s RETURNING id,enabled",(data.enabled,id)).fetchone()
+        if not row: raise HTTPException(404,'Запись не найдена.')
+        audit(conn,request.state.actor,'toggle','knowledge_entries',id,{'enabled':data.enabled})
+        return row
+
 @app.get('/api/search-dictionary')
 def search_dictionary(q:str=Query('',max_length=200),offset:int=Query(0,ge=0)):
     from berja.search_dictionary import vocabulary,norm
@@ -239,7 +276,7 @@ def tender_upsert(data:TenderInput,request:Request):
 
 @app.get('/api/tenders')
 def tender_list(offset:int=Query(0,ge=0),scope:Literal['all','open']='all',q:str=Query('',max_length=200)):
-    from berja.search_dictionary import vocabulary,match
+    from berja.search_dictionary import vocabulary,Matcher
     pattern='%'+q.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
     with db() as conn:
         rows=conn.execute("""SELECT t.*,s.name AS source FROM tenders t JOIN tender_sources s ON s.id=t.source_id
@@ -249,8 +286,9 @@ def tender_list(offset:int=Query(0,ge=0),scope:Literal['all','open']='all',q:str
             ORDER BY t.published_on DESC NULLS LAST,t.updated_at DESC,t.id DESC LIMIT 100 OFFSET %s""",
             (scope,pattern,pattern,pattern,pattern,offset)).fetchall()
         terms=vocabulary(conn)
+    matcher=Matcher(terms)
     for row in rows:
-        hits=match(row['title']+' '+row['description'],terms)
+        hits=matcher.match(row['title']+' '+row['description'])
         row['score']=max((h['weight'] for h in hits),default=0)
         row['hits']=hits[:10]
     return rows

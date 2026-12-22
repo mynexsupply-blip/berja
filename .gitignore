@@ -14,3 +14,7 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+
+# Private knowledge packs (do not commit)
+BERJA_knowledge_*.json
+private-work/

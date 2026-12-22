@@ -15,7 +15,7 @@ const schema={
  supplier_offers:{title:"Предложения",singular:"Предложение",sub:"Поставщики товаров и закрытые закупочные цены",fields:[ref("product_id","Товар","products",true),ref("supplier_id","Поставщик","suppliers",true),field("supplier_sku","Код поставщика"),field("price","Цена","number",{min:0,step:"0.0001"}),field("currency","Валюта")],cols:["product_id","supplier_id","supplier_sku","price","currency"]}
 };
 const names={normalized_value:"Нормализованный код"};
-const sections=[["overview","◫","Обзор"],["products","▣","Товары"],["categories","☷","Категории"],["brands","◇","Бренды"],["equipment_models","▤","Модели"],["product_identifiers","#","Артикулы"],["suppliers","⊞","Поставщики"],["supplier_offers","₽","Предложения"],["sources","↧","Каталоги / импорт"],["review","✓","На проверке"],["dictionary","⌕","Поисковый словарь"],["tenders","▤","Тендеры"],["ai","⚙","Настройки AI"]];
+const sections=[["overview","◫","Обзор"],["products","▣","Товары"],["categories","☷","Категории"],["brands","◇","Бренды"],["equipment_models","▤","Модели"],["product_identifiers","#","Артикулы"],["suppliers","⊞","Поставщики"],["supplier_offers","₽","Предложения"],["sources","↧","Каталоги / импорт"],["review","✓","На проверке"],["knowledge","≡","База знаний"],["dictionary","⌕","Поисковый словарь"],["tenders","▤","Тендеры"],["ai","⚙","Настройки AI"]];
 let current="",generation=0,offset=0,query="",refCache={};
 function notify(message){const t=$("#toast");t.textContent=message;t.style.display="block";clearTimeout(notify.timer);notify.timer=setTimeout(()=>t.style.display="none",5000)}
 async function api(path,options={}){
@@ -130,7 +130,7 @@ async function review(token){const job=location.hash.split("/")[1],rows=await ap
  const cards=el("div",null,"cards");for(const r of rows){let p=r.payload||{},c=el("article",null,"card");add(c,add(el("div",null,"row"),statusTag(r.status),el("span","№ "+r.id,"muted")),el("h2",p.name||"Требуется извлечение товара"),el("p",r.source+" · "+r.locator,"muted"),el("p",[p.brand,p.model,p.identifier].filter(Boolean).join(" · ")),r.raw.category?tag(r.raw.category,"good"):null,r.raw.review_reason?el("p",r.raw.review_reason,"muted"):null,sourceLink(r.raw.url),el("pre",JSON.stringify(r.raw,null,2),"evidence"));if(r.status==="pending")add(c,add(el("div",null,"row"),button("Проверить / утвердить",()=>reviewEdit(r),"primary"),button("Отклонить",async()=>{try{if(confirm("Отклонить эту запись?")){await api("candidates/"+r.id+"/review",{method:"POST",body:{decision:"reject"}});render()}}catch(e){notify(e.message)}},"danger")));cards.append(c)}workspace.append(cards);const bottom=el("div",null,"surface");pageControls(bottom,rows.length);workspace.append(bottom);
 }
 const nav=$("#nav");for(const [key,icon,label] of sections){if(key==="products"||key==="suppliers"||key==="sources")nav.append(el("div",key==="products"?"Номенклатура":key==="suppliers"?"Партнёры":"Обогащение","navlabel"));const a=el("a");a.href="#"+key;a.dataset.key=key;add(a,el("i",icon),el("span",label));nav.append(a)}
-async function render(){const key=location.hash.slice(1).split("/")[0]||"overview",token=++generation;if(current!==key){current=key;offset=0;query=""}refCache={};document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("selected",a.dataset.key===key));$("#side").classList.remove("open");workspace.replaceChildren();try{if(schema[key])await catalog(key,token);else if(key==="sources")await sources(token);else if(key==="review")await review(token);else if(key==="dictionary")await dictionaryView(token);else if(key==="tenders")await tenderView(token);else if(key==="ai")await aiSettings(token);else if(key==="results")await importResults(token);else await overview(token)}catch(e){if(token===generation)workspace.append(el("div",e.message,"notice"))}}
+async function render(){const key=location.hash.slice(1).split("/")[0]||"overview",token=++generation;if(current!==key){current=key;offset=0;query=""}refCache={};document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("selected",a.dataset.key===key));$("#side").classList.remove("open");workspace.replaceChildren();try{if(schema[key])await catalog(key,token);else if(key==="sources")await sources(token);else if(key==="review")await review(token);else if(key==="knowledge")await knowledgeView(token);else if(key==="dictionary")await dictionaryView(token);else if(key==="tenders")await tenderView(token);else if(key==="ai")await aiSettings(token);else if(key==="results")await importResults(token);else await overview(token)}catch(e){if(token===generation)workspace.append(el("div",e.message,"notice"))}}
 $("#menu").onclick=()=>$("#side").classList.toggle("open");window.addEventListener("hashchange",()=>{offset=0;render()});window.addEventListener("unhandledrejection",e=>{notify(e.reason.message);e.preventDefault()});render();
 
 async function aiSettings(token){
@@ -276,9 +276,52 @@ async function importResults(token){
  if(reasons.childNodes.length)workspace.append(resultSection("Причины фильтрации и расход AI",reasons));
 }
 
+const knowledgeKinds={manufacturer:"Производители / марки",supplier:"Поставщики",series:"Серии",model:"Модели",part:"Артикулы",term:"Поисковые понятия"};
+let knowledgeKind="all",knowledgeReport=null;
+async function knowledgeView(token){
+ const data=await api("knowledge?offset="+offset+"&kind="+knowledgeKind+"&q="+encodeURIComponent(query));if(token!==generation)return;
+ heading("База знаний","Марки, техника и номера деталей из подтверждённых источников пользователя",button("Обновить",render));
+ const counts=Object.fromEntries(data.counts.map(c=>[c.kind,c.n]));
+ const metrics=el("div",null,"result-metrics");
+ for(const k of ["manufacturer","model","part","term"])metrics.append(resultMetric(knowledgeKinds[k],counts[k]||0));
+ workspace.append(metrics);
+ const file=el("input");file.type="file";file.accept=".json,application/json";
+ const upload=button("Импортировать пакет",async()=>{
+   if(!file.files[0]){notify("Выберите файл BERJA JSON");return}
+   upload.disabled=true;
+   try{
+     const form=new FormData();form.append("file",file.files[0]);
+     knowledgeReport=await api("knowledge/import",{method:"POST",body:form});
+     offset=0;query="";knowledgeKind="all";notify("База знаний обновлена");render()
+   }catch(e){upload.disabled=false;notify(e.message)}
+ },"primary");
+ const importBox=add(el("section",null,"card"),el("h2","Импорт частного пакета BERJA"),el("p","Загрузите подготовленный JSON v1. Пакет хранится в PostgreSQL на вашем сервере, не отправляется в Gemini и не создаёт цен, остатков или подтверждённых связей OEM.","muted"),add(el("div",null,"row tender-filter"),file,upload));
+ if(knowledgeReport){const r=knowledgeReport;importBox.append(el("p",`Получено: ${r.received} · Добавлено: ${r.inserted} · Обновлено: ${r.updated} · Без изменений: ${r.unchanged}`,"notice"))}
+ workspace.append(importBox);
+ const search=el("input");search.type="search";search.placeholder="Марка, модель, номер, название";search.value=query;
+ const select=el("select");for(const [k,label] of [["all","Все записи"],...Object.entries(knowledgeKinds)]){const o=el("option",label);o.value=k;select.append(o)}select.value=knowledgeKind;
+ const apply=()=>{query=search.value;knowledgeKind=select.value;offset=0;render()};select.onchange=apply;search.onkeydown=e=>{if(e.key==="Enter")apply()};
+ const evidence=r=>{
+   const det=el("details");det.append(el("summary","Источники ("+r.evidence.length+")"));
+   for(const e of r.evidence)det.append(add(el("div",null,"knowledge-evidence"),el("strong",e.document),el("small",e.locator,"muted"),e.detail?el("p",e.detail,"evidence"):null));
+   return det
+ };
+ const item=r=>{
+   const node=add(el("div",null,"knowledge-title"),el("strong",r.name),r.code!==r.name?el("small",r.code,"muted"):null);
+   if(r.aliases.length)node.append(el("small","Варианты: "+r.aliases.join(", "),"muted"));
+   if(r.description)node.append(el("small",r.description,"muted"));
+   if(r.website)node.append(resultLink(r.website,"Сайт из справочника"));
+   return node
+ };
+ const toggle=r=>button(r.enabled?"Исключить":"Включить",async()=>{try{await api("knowledge/"+r.id+"/enabled",{method:"PUT",body:{enabled:!r.enabled}});render()}catch(e){notify(e.message)}});
+ const lots=add(el("section",null,"surface result-section"),add(el("div",null,"surface-title"),el("h2","Записи"),search,select,button("Найти",apply)),
+   data.rows.length?table(["Тип","Марка","Название / номер","Категория","Доказательства","Поиск"],data.rows.map(r=>[knowledgeKinds[r.kind]||r.kind,r.brand||"Не указана",item(r),r.category||"—",evidence(r),add(el("div",null,"tender-action"),tag(r.enabled?"Включено":"Исключено",r.enabled?"good":""),toggle(r))])):el("div","Нет записей по выбранному фильтру.","empty"));
+ pageControls(lots,data.rows.length,data.total);workspace.append(lots);
+}
+
 async function dictionaryView(token){
  const d=await api("search-dictionary?offset="+offset+"&q="+encodeURIComponent(query));if(token!==generation)return;
- heading("Поисковый словарь","Активный ассортимент, подтверждённые артикулы и многоязычные термины");
+ heading("Поисковый словарь","Активный ассортимент, подтверждённые артикулы, источники базы знаний и многоязычные термины");
  const search=el("input");search.placeholder="Найти термин";search.value=query;
  workspace.append(add(el("div",null,"row"),search,button("Поиск",()=>{query=search.value;offset=0;render()})));
  const sample=el("textarea");sample.placeholder="Вставьте текст тендера для проверки";const out=el("div");
