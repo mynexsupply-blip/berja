@@ -15,7 +15,7 @@ const schema={
  supplier_offers:{title:"Предложения",singular:"Предложение",sub:"Поставщики товаров и закрытые закупочные цены",fields:[ref("product_id","Товар","products",true),ref("supplier_id","Поставщик","suppliers",true),field("supplier_sku","Код поставщика"),field("price","Цена","number",{min:0,step:"0.0001"}),field("currency","Валюта")],cols:["product_id","supplier_id","supplier_sku","price","currency"]}
 };
 const names={normalized_value:"Нормализованный код"};
-const sections=[["overview","◫","Обзор"],["products","▣","Товары"],["categories","☷","Категории"],["brands","◇","Бренды"],["equipment_models","▤","Модели"],["product_identifiers","#","Артикулы"],["suppliers","⊞","Поставщики"],["supplier_offers","₽","Предложения"],["sources","↧","Каталоги / импорт"],["review","✓","На проверке"],["knowledge","≡","База знаний"],["dictionary","⌕","Поисковый словарь"],["tenders","▤","Тендеры"],["ai","⚙","Настройки AI"]];
+const sections=[["overview","◫","Обзор"],["products","▣","Товары"],["categories","☷","Категории"],["brands","◇","Бренды"],["equipment_models","▤","Модели"],["product_identifiers","#","Артикулы"],["suppliers","⊞","Поставщики"],["supplier_offers","₽","Предложения"],["sources","↧","Каталоги / импорт"],["review","✓","На проверке"],["knowledge","≡","База знаний"],["dictionary","⌕","Поисковый словарь"],["tenders","▤","Тендеры"],["platforms","⇄","Площадки"],["ai","⚙","Настройки AI"]];
 let current="",generation=0,offset=0,query="",refCache={};
 function notify(message){const t=$("#toast");t.textContent=message;t.style.display="block";clearTimeout(notify.timer);notify.timer=setTimeout(()=>t.style.display="none",5000)}
 async function api(path,options={}){
@@ -130,7 +130,7 @@ async function review(token){const job=location.hash.split("/")[1],rows=await ap
  const cards=el("div",null,"cards");for(const r of rows){let p=r.payload||{},c=el("article",null,"card");add(c,add(el("div",null,"row"),statusTag(r.status),el("span","№ "+r.id,"muted")),el("h2",p.name||"Требуется извлечение товара"),el("p",r.source+" · "+r.locator,"muted"),el("p",[p.brand,p.model,p.identifier].filter(Boolean).join(" · ")),r.raw.category?tag(r.raw.category,"good"):null,r.raw.review_reason?el("p",r.raw.review_reason,"muted"):null,sourceLink(r.raw.url),el("pre",JSON.stringify(r.raw,null,2),"evidence"));if(r.status==="pending")add(c,add(el("div",null,"row"),button("Проверить / утвердить",()=>reviewEdit(r),"primary"),button("Отклонить",async()=>{try{if(confirm("Отклонить эту запись?")){await api("candidates/"+r.id+"/review",{method:"POST",body:{decision:"reject"}});render()}}catch(e){notify(e.message)}},"danger")));cards.append(c)}workspace.append(cards);const bottom=el("div",null,"surface");pageControls(bottom,rows.length);workspace.append(bottom);
 }
 const nav=$("#nav");for(const [key,icon,label] of sections){if(key==="products"||key==="suppliers"||key==="sources")nav.append(el("div",key==="products"?"Номенклатура":key==="suppliers"?"Партнёры":"Обогащение","navlabel"));const a=el("a");a.href="#"+key;a.dataset.key=key;add(a,el("i",icon),el("span",label));nav.append(a)}
-async function render(){const key=location.hash.slice(1).split("/")[0]||"overview",token=++generation;if(current!==key){current=key;offset=0;query=""}refCache={};document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("selected",a.dataset.key===key));$("#side").classList.remove("open");workspace.replaceChildren();try{if(schema[key])await catalog(key,token);else if(key==="sources")await sources(token);else if(key==="review")await review(token);else if(key==="knowledge")await knowledgeView(token);else if(key==="dictionary")await dictionaryView(token);else if(key==="tenders")await tenderView(token);else if(key==="ai")await aiSettings(token);else if(key==="results")await importResults(token);else await overview(token)}catch(e){if(token===generation)workspace.append(el("div",e.message,"notice"))}}
+async function render(){const key=location.hash.slice(1).split("/")[0]||"overview",token=++generation;if(current!==key){current=key;offset=0;query=""}refCache={};document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("selected",a.dataset.key===key));$("#side").classList.remove("open");workspace.replaceChildren();try{if(schema[key])await catalog(key,token);else if(key==="sources")await sources(token);else if(key==="review")await review(token);else if(key==="knowledge")await knowledgeView(token);else if(key==="dictionary")await dictionaryView(token);else if(key==="tenders")await tenderView(token);else if(key==="platforms")await platformsView(token);else if(key==="ai")await aiSettings(token);else if(key==="results")await importResults(token);else await overview(token)}catch(e){if(token===generation)workspace.append(el("div",e.message,"notice"))}}
 $("#menu").onclick=()=>$("#side").classList.toggle("open");window.addEventListener("hashchange",()=>{offset=0;render()});window.addEventListener("unhandledrejection",e=>{notify(e.reason.message);e.preventDefault()});render();
 
 async function aiSettings(token){
@@ -339,76 +339,64 @@ function tenderJobInfo(j){
  if(status==="partial")box.firstChild.textContent="Частично";
  if(status==="cancelled")box.firstChild.textContent="Отменён";
  if(j.finished_at)box.append(el("small",new Date(j.finished_at).toLocaleString("ru-RU"),"muted"));
- if(["complete","partial","failed"].includes(status))box.append(el("small",`${r.mode==="file"?"Из файла":"Страниц: "+(r.pages||0)} · Получено: ${r.received||0} · Новых: ${r.inserted||0} · Обновлено: ${r.updated||0} · Без изменений: ${r.unchanged||0} · Отсеяно: ${r.excluded||0}`,"muted"));
- if(r.missing_deadline||r.truncated_positions)box.append(el("small",`Без срока: ${r.missing_deadline||0} · Сокращённых перечней: ${r.truncated_positions||0}`,"muted"));
- if(r.invalid||r.duplicates)box.append(el("small",`Некорректных: ${r.invalid||0} · Повторов: ${r.duplicates||0}`,"muted"));
- const reasons={NO_ID:"Нет ID",NO_TITLE:"Нет названия",NO_STATUS_OR_TYPE:"Нет статуса или типа",BAD_RECORD:"Некорректная запись",BAD_SOURCE_URL:"Ссылка не относится к выбранной площадке",BAD_DATE:"Некорректная дата",BAD_DATE_ORDER:"Срок раньше даты публикации",VALUE_TOO_LONG:"Слишком длинное значение",UNSAFE_NUMBER:"Неточный числовой ID",BAD_VALUE:"Недопустимое значение",FORMULA:"Формула вместо значения",DUPLICATE_CONFLICT:"Противоречащие строки с одним номером"};for(const [key,n] of Object.entries(r.invalid_reasons||{}))box.append(el("small",(reasons[key]||key)+": "+n,"muted"));
- if(r.conflicts)box.append(el("small","Не перезаписаны существующие записи другого происхождения: "+r.conflicts,"tender-error"));
+ if(["complete","partial","failed"].includes(status))box.append(el("small",`Получено: ${r.received||0} · Новых: ${r.inserted||0} · Ошибок: ${r.invalid||0}`,"muted"));
+ const details=el("details",null,"job-details");
+ details.append(el("summary","Подробности сбора"));
+ const body=el("div",null,"job-report-details");
+ if(["complete","partial","failed"].includes(status))body.append(el("small",`${r.mode==="file"?"Из файла":"Страниц: "+(r.pages||0)} · Получено: ${r.received||0} · Новых: ${r.inserted||0} · Обновлено: ${r.updated||0} · Без изменений: ${r.unchanged||0} · Отсеяно: ${r.excluded||0}`,"muted"));
+ if(r.missing_deadline||r.truncated_positions)body.append(el("small",`Без срока: ${r.missing_deadline||0} · Сокращённых перечней: ${r.truncated_positions||0}`,"muted"));
+ if(r.invalid||r.duplicates)body.append(el("small",`Некорректных: ${r.invalid||0} · Повторов: ${r.duplicates||0}`,"muted"));
+ const reasons={NO_ID:"Нет ID",NO_TITLE:"Нет названия",NO_STATUS_OR_TYPE:"Нет статуса или типа",BAD_RECORD:"Некорректная запись",BAD_SOURCE_URL:"Для части карточек TenderInfo не нашлась ссылка на первоисточник",BAD_DATE:"Некорректная дата",BAD_DATE_ORDER:"Срок раньше даты публикации",VALUE_TOO_LONG:"Слишком длинное значение",UNSAFE_NUMBER:"Неточный числовой ID",BAD_VALUE:"Недопустимое значение",FORMULA:"Формула вместо значения",DUPLICATE_CONFLICT:"Противоречащие строки с одним номером"};for(const [key,n] of Object.entries(r.invalid_reasons||{}))body.append(el("small",(reasons[key]||key)+": "+n,"muted"));
+ if(r.conflicts)body.append(el("small","Не перезаписаны записи другого происхождения: "+r.conflicts,"tender-error"));
  if(r.invalid_rows?.length){
    const invalid=add(el("details"),el("summary","Ошибки строк ("+r.invalid_rows.length+")"));
    for(const entry of r.invalid_rows)invalid.append(el("small","Строка "+entry.row+": "+(reasons[entry.reason]||entry.reason),"muted"));
-   box.append(invalid)
+   body.append(invalid)
  }
- if(r.direct_channel)box.append(el("small","Прямой список Shaffof Xarid","muted"));
- if(r.promoted||r.shared_matched||r.unconfirmed)box.append(el("small","Связано карточек: "+((r.promoted||0)+(r.shared_matched||0))+" · Статус не подтверждён: "+(r.unconfirmed||0),"muted"));
- if(r.direct_failure)box.append(el("small","Прямой канал: "+r.direct_failure+" · резерв TenderInfo","muted"));
- if(r.tenderinfo_origin)box.append(el("small","Канал TenderInfo: "+r.tenderinfo_origin,"muted"));
+ if(r.direct_channel)body.append(el("small","Прямой список Shaffof Xarid","muted"));
+ if(r.promoted||r.shared_matched||r.unconfirmed)body.append(el("small","Связано карточек: "+((r.promoted||0)+(r.shared_matched||0))+" · Статус не подтверждён: "+(r.unconfirmed||0),"muted"));
+ if(r.direct_failure)body.append(el("small","Прямой канал: "+r.direct_failure+" · резерв TenderInfo","muted"));
+ if(r.tenderinfo_origin)body.append(el("small","Канал TenderInfo: "+r.tenderinfo_origin,"muted"));
  if(r.lists){
    const listInfo=add(el("details"),el("summary","Списки TenderInfo"));
    for(const [name,info] of Object.entries(r.lists))listInfo.append(el("small",name+": "+(info.status==="error"?info.code:info.status==="pending"?"Не прочитан":"Видно "+info.received+" из "+info.total),"muted"));
-   box.append(listInfo)
+   body.append(listInfo)
  }
  if(r.tanlo_lists){
    const info=add(el("details"),el("summary","Открытые списки Tanlo"));
    for(const [name,st] of Object.entries(r.tanlo_lists))info.append(el("small",name+": "+(st.status==="error"?st.code:st.status==="pending"?"Не прочитан":"Видно "+st.received+" из "+st.total),"muted"));
-   box.append(info)
+   body.append(info)
  }
  if(r.etender_sections){
    const info=add(el("details"),el("summary","Разделы UZEX Etender"));
    for(const [key,st] of Object.entries(r.etender_sections))info.append(el("small",`${key==="tender"?"Тендеры":"Отборы"}: ${st.received||0} из ${st.total??"?"} · ${st.pages||0} стр. · ${{complete:"Обработан",partial:"Частично",limited:"Лимит",error:st.code||"Ошибка",pending:"Не завершён"}[st.status]||st.status}`,"muted"));
-   box.append(info)
+   body.append(info)
  }
- if(r.details_limit)box.append(el("small",`Уникальных карточек: ${r.unique_cards||0} · Подробностей за запуск: ${r.details_fetched||0} из ${r.details_limit} · ${r.etender_sections||r.tanlo_lists?"С подробностями":"Всего со ссылкой"}: ${r.details_available||0}`,"muted"));
+ if(r.details_limit)body.append(el("small",`Уникальных карточек: ${r.unique_cards||0} · Подробностей за запуск: ${r.details_fetched||0} из ${r.details_limit} · ${r.etender_sections||r.tanlo_lists?"С подробностями":"Всего со ссылкой"}: ${r.details_available||0}`,"muted"));
  if(r.sections){
    const names={tender:"Тендеры",selection:"Отборы",request_proposals:"Запросы предложений",reduction:"Аукционы",local_reduction:"Местные аукционы"};
    const statuses={complete:"Обработан",partial:"Частично",limited:"Лимит страниц",error:"Ошибка",blocked:"Запрещён",pending:"Не завершён"};
    const sectionInfo=add(el("details"),el("summary","Разделы Hayot"));
    for(const [key,info] of Object.entries(r.sections)) sectionInfo.append(el("small",`${names[key]||key}: ${statuses[info.status]||info.status} · ${info.pages||0} стр. · ${info.received||0} получено`,"muted"));
-   box.append(sectionInfo)
+   body.append(sectionInfo)
  }
- if(j.error)box.append(el("small",j.error,status==="cancelled"?"muted":"tender-error"));
- for(const ev of (r.events||[]))box.append(el("small",[ev.code,ev.http_status?"HTTP "+ev.http_status:null,ev.retry_after_seconds!=null?"Повтор не ранее чем через "+ev.retry_after_seconds+" с":null,ev.message,ev.advice].filter(Boolean).join(" · "),ev.severity==="warning"?"muted":"tender-error"));
+ if(j.error)body.append(el("small",j.error,status==="cancelled"?"muted":"tender-error"));
+ for(const ev of (r.events||[]))body.append(el("small",[ev.code,ev.http_status?"HTTP "+ev.http_status:null,ev.retry_after_seconds!=null?"Повтор не ранее чем через "+ev.retry_after_seconds+" с":null,ev.message,ev.advice].filter(Boolean).join(" · "),ev.severity==="warning"||ev.code==="BAD_SOURCE_URL"?"muted":"tender-error"));
+ if(body.childNodes.length)details.append(body);
+ else details.remove();
+ if(details.isConnected||details.childNodes.length)box.append(details);
  return box
 }
-async function tenderView(token){
- const params=new URLSearchParams({offset:String(offset),scope:tenderScope,include_disabled:String(tenderIncludeDisabled),
-   q:query,priority:tenderPriority,category:tenderCategory,sort:tenderSort});
- if(tenderSource)params.set("source_id",tenderSource);
- const [sources,data,jobs]=await Promise.all([
-   api("tender-sources"),api("tenders/ranked?"+params),api("tender-jobs")
- ]);if(token!==generation)return;
- const rows=data.rows,counts=data.counts;
- heading("Тендеры","Релевантные закупки по вашему действующему ассортименту",add(el("div",null,"row"),
-   button("Площадки",()=>document.getElementById("tender-platforms")?.scrollIntoView({behavior:"smooth"})),button("Обновить",render)));
+async function platformsView(token){
+ const [sources,jobs]=await Promise.all([api("tender-sources"),api("tender-jobs")]);if(token!==generation)return;
  const usable=s=>Boolean(s.adapter)&&["ready","limited"].includes(s.integration_state);
- const workingSources=sources.filter(usable);
- const ready=workingSources,selected=workingSources.filter(s=>s.search_enabled),active=workingSources.filter(s=>s.enabled&&s.search_enabled),running=sources.filter(s=>["queued","processing"].includes(s.job_status));
- const priorityCard=(key,label,count)=>{
-   const b=button("",()=>{tenderPriority=key;offset=0;render()},"rank-card "+key+(tenderPriority===key?" selected":""));
-   b.setAttribute("aria-label","Фильтр: "+label);
-   b.setAttribute("aria-pressed",String(tenderPriority===key));
-   return add(b,el("span",label),el("strong",String(count||0)))
- };
- const relevant=counts.high+counts.promising+counts.review;
- workspace.append(add(el("div",null,"rank-metrics"),
-   priorityCard("relevant","Подходящие и на анализ",relevant),
-   priorityCard("high",priorityNames.high,counts.high),
-   priorityCard("promising",priorityNames.promising,counts.promising),
-   priorityCard("review",priorityNames.review,counts.review),
-   priorityCard("liked","Отмечены вами",data.liked),
-   priorityCard("no_match",priorityNames.no_match,counts.no_match),
-   priorityCard("rejected",priorityNames.rejected,counts.rejected)));
- const searchSwitch=s=>{
+ const workingSources=sources.filter(usable),selected=workingSources.filter(s=>s.search_enabled),active=workingSources.filter(s=>s.enabled&&s.search_enabled),running=sources.filter(s=>["queued","processing"].includes(s.job_status));
+ heading("Площадки закупок","Подключение, поиск и расписание сбора закупок",add(el("div",null,"row"),button("К тендерам",()=>location.hash="tenders"),button("Обновить",render)));
+ const platformBox=el("section",null,"surface result-section");
+ const platformMetrics=add(el("div",null,"result-metrics platform-metrics"),resultMetric("Площадки в работе",workingSources.length),resultMetric("Ограниченные каналы",workingSources.filter(s=>s.integration_state==="limited").length),resultMetric("Поиск включён",selected.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length));
+ const platformIntro=el("p","Площадки без рабочего адаптера или с подтверждённой сетевой проблемой скрыты. История и ранее собранные закупки сохраняются.","muted");
+ platformBox.append(el("h2","Подключённые площадки"),platformMetrics,platformIntro);
+  const searchSwitch=s=>{
    const control=el("button",null,"source-switch");
    control.type="button";control.setAttribute("role","switch");
    control.setAttribute("aria-label","Поиск: "+s.name);
@@ -437,6 +425,41 @@ async function tenderView(token){
  const platformMetrics=add(el("div",null,"result-metrics platform-metrics"),resultMetric("Площадки в работе",workingSources.length),resultMetric("Ограниченные каналы",workingSources.filter(s=>s.integration_state==="limited").length),resultMetric("Поиск включён",selected.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length));
  platforms.insertBefore(platformMetrics,platforms.lastChild);
  platforms.insertBefore(el("p","Показаны площадки с реализованным рабочим или ограниченным каналом сбора. Площадки без адаптера и с подтверждённой сетевой проблемой скрыты; ранее собранные закупки и история не удаляются. Xarid и E-Birja получают часть лотов через TenderInfo. Tender MC использует прямой список Shaffof Xarid с резервом TenderInfo. Их отдельные переключатели и задания объединяют общие карточки без дублей.","muted"),platforms.lastChild);
+
+ const tableNode=platforms.querySelector("table");
+ if(tableNode)platformBox.append(tableNode);
+ else platformBox.append(el("p","Нет подключённых площадок с доступным сбором.","empty"));
+ workspace.append(platformBox);
+ const history=el("section",null,"surface result-section");
+ history.append(el("h2","История сборов"),jobs.length?table(["Площадка","Запуск","Результат"],jobs.map(j=>[j.source,j.report?.mode==="file"?"Файл":j.scheduled?"Автоматически":"Вручную",tenderJobInfo(j)])):el("p","История пока пуста.","empty"));
+ workspace.append(history)
+}
+
+async function tenderView(token){
+ const params=new URLSearchParams({offset:String(offset),scope:tenderScope,include_disabled:String(tenderIncludeDisabled),
+   q:query,priority:tenderPriority,category:tenderCategory,sort:tenderSort});
+ if(tenderSource)params.set("source_id",tenderSource);
+ const [sources,data]=await Promise.all([
+   api("tender-sources"),api("tenders/ranked?"+params)
+ ]);if(token!==generation)return;
+ const rows=data.rows,counts=data.counts;
+ heading("Тендеры","Релевантные закупки по вашему действующему ассортименту",add(el("div",null,"row"),
+   button("Площадки",()=>location.hash="platforms"),button("Обновить",render)));
+ const priorityCard=(key,label,count)=>{
+   const b=button("",()=>{tenderPriority=key;offset=0;render()},"rank-card "+key+(tenderPriority===key?" selected":""));
+   b.setAttribute("aria-label","Фильтр: "+label);
+   b.setAttribute("aria-pressed",String(tenderPriority===key));
+   return add(b,el("span",label),el("strong",String(count||0)))
+ };
+ const relevant=counts.high+counts.promising+counts.review;
+ workspace.append(add(el("div",null,"rank-metrics"),
+   priorityCard("relevant","Подходящие и на анализ",relevant),
+   priorityCard("high",priorityNames.high,counts.high),
+   priorityCard("promising",priorityNames.promising,counts.promising),
+   priorityCard("review",priorityNames.review,counts.review),
+   priorityCard("liked","Отмечены вами",data.liked),
+   priorityCard("no_match",priorityNames.no_match,counts.no_match),
+   priorityCard("rejected",priorityNames.rejected,counts.rejected)));
  const search=el("input");search.type="search";search.placeholder="Название, позиция, заказчик или номер";search.value=query;
  const select=(options,value,label)=>{
    const n=el("select");n.setAttribute("aria-label",label);
@@ -548,6 +571,5 @@ async function tenderView(token){
     ])):el("p","Нет закупок по выбранному фильтру. Измените приоритет или другие параметры поиска.","notice"));
  pageControls(lots,rows.length,data.total,data.max_offset);
  if(offset+100>data.max_offset&&offset+rows.length<data.total)lots.append(el("p","Уточните фильтр для просмотра следующих записей.","muted"));
- workspace.append(lots,fileImport,platforms);
- workspace.append(resultSection("История сбора",jobs.length?table(["ID","Площадка","Запуск","Результат"],jobs.map(j=>[j.id,j.source,j.report?.mode==="file"?"Файл":j.scheduled?"Автоматически":"Вручную",tenderJobInfo(j)])):el("p","История пока пуста.","muted")));
+ workspace.append(lots,fileImport);
 }
