@@ -17,10 +17,11 @@ ORIGINS = {
     "xt-tanlov": ("XT-Xarid (Hayot Birja) — Eng yaxşi takliflarni tanlaş", {"xt-xarid.uz"}),
     "xt-auksion": ("XT-Xarid (Hayot Birja) — Auksion", {"xt-xarid.uz"}),
     "xt-tender": ("XT-Xarid (Hayot Birja) — Tender", {"xt-xarid.uz"}),
-    "ebirja": ("E-Birja", {"tender-xarid.ebirja.uz"}),
+    "ebirja": ("E-Birja — Toşkent tovar-xomaşyo birjasi", {"tender-xarid.ebirja.uz", "ebirja.uz"}),
     "shaffof": ("Şaffof Quriliş", {"tender.mc.uz", "shaffofxarid.uz"}),
 }
 LABELS = {v[0]: k for k,v in ORIGINS.items()}
+LABELS["E-Birja"] = "ebirja"  # Earlier exact label, retained for compatibility.
 LISTS = {**{"/manba/"+k:v[0] for k,v in ORIGINS.items() if k not in {"ebirja","shaffof"}},
          "/soha/uskunalar":"Оборудование", "/soha/transport":"Транспорт",
          "/soha/materiallar":"Материалы", "/soha/energetika":"Энергетика"}
@@ -133,6 +134,11 @@ def parse_tenderinfo_detail(raw,row):
     kind=LABELS[row["origin_name"]]
     a=main.select_one(".cta-row a.btn-ghost[href]")
     link=safe_link(a["href"] if a else "",ORIGINS[kind][1])
+    if link and kind=="ebirja" and urlsplit(link).hostname=="ebirja.uz":
+        # The aggregator also links to the operator's parent domain. Only the
+        # observed public lot routes are accepted; never request them here.
+        if not re.fullmatch(r"/uz/(?:tender|auction)/[0-9]{1,25}",urlsplit(link).path) or urlsplit(link).fragment:
+            link=""
     if not link:
         raise problem("BAD_SOURCE_URL","Не найдена допустимая ссылка на исходную площадку.")
     deadline=None

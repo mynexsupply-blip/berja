@@ -38,6 +38,25 @@ def test_tenderinfo_list_detail_and_links():
     with pytest.raises(DiagnosticProblem):pp.parse_tenderinfo_list(b"<html>login</html>","/soha/uskunalar",tc.new_report())
 
 
+def test_ebirja_exact_label_and_original_links():
+    label="E-Birja — Toşkent tovar-xomaşyo birjasi"
+    report=tc.new_report()
+    _,_,rows=pp.parse_tenderinfo_list(
+        listing(card(label=label),card("99002",label="E-Birja — unknown country")),
+        "/soha/uskunalar",report)
+    assert len(rows)==1 and report["invalid_reasons"]=={"UNKNOWN_ORIGIN":1}
+    assert rows[0]["origin_name"]==label and rows[0]["notice_status"]==""
+    for url in ("https://ebirja.uz/uz/tender/123","https://ebirja.uz/uz/auction/456",
+                "https://tender-xarid.ebirja.uz/tender/123"):
+        fields=pp.parse_tenderinfo_detail(detail(label=label,url=url),rows[0])
+        assert fields["origin_url"]==url and fields["reference_no"]=="99001"
+    for url in ("https://ebirja.uz/uz/tender/123?token=secret","https://ebirja.uz/uz/tender/123#other",
+                "https://ebirja.uz/sales/123","https://ebirja.uz/uz/tender","https://ebirja.uz.evil.test/uz/tender/123"):
+        with pytest.raises(DiagnosticProblem,match="ссылка"):
+            pp.parse_tenderinfo_detail(detail(label=label,url=url),rows[0])
+    assert pp.parse_tenderinfo_list(listing(card(label=label)),"/manba/etender",tc.new_report())[2]==[]
+
+
 def test_tenderinfo_rotation_overlap_and_partial(monkeypatch):
     monkeypatch.setattr(pp.time,"sleep",lambda _:None)
     monkeypatch.setattr(pp,"MAX_DETAILS",1)
