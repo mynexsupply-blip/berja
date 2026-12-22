@@ -1,7 +1,7 @@
 """Integration readiness is distinct from enabled switches and actual run results."""
 CHECKED_ON = "2026-12-22"
 PROFILES = {
-    "https://xarid.uzex.uz": ("limited","Отдельный ограниченный канал аукционов через TenderInfo; прямой доступ не подтверждён. Карточки общие с TenderInfo, без повторов."),
+    "https://xarid.uzex.uz": ("limited","Прямой read-only API UZEX Xarid: GetLots/GetLot, до 1800 строк списка и 40 карточек за запуск. Endpoint подтверждён по действующей автоматизации Tender Radar; проверка API, robots.txt, лимитов и результата на VPS ещё нужна."),
     "https://etender.uzex.uz": ("ready","Прямой публичный интерфейс Etender: тендеры и отборы. Проверен без токена. Ограниченная проверка подробностей; нужна приёмка с VPS."),
     "https://xt-xarid.uz": ("ready","Публичные списки Hayot: 5 видов процедур, ограниченная глубина. Статусы проверяются на площадке."),
     "https://tender.mc.uz": ("ready","Прямой публичный JSON-список активных лотов Shaffof Xarid; подтверждён без авторизации. Резервный канал через TenderInfo. Проверка с VPS необходима."),

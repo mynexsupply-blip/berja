@@ -46,16 +46,26 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             raise
 
 def fetch(url, types, *, json_body=None):
-    # Only the verified public read-only Etender listing uses POST. This is
-    # not a general HTTP client for arbitrary user-provided POST targets.
+    # POST is restricted to the two fixed, read-only public procurement lists.
+    # No user-supplied host/path or write operation is accepted.
     if json_body is not None:
-        if (url != "https://apietender.uzex.uz/api/common/TradeList" or
-                not isinstance(json_body,dict) or set(json_body)!={"From","To","TypeId","System_Id"} or
-                any(type(v) is not int for v in json_body.values()) or
-                json_body["TypeId"] not in (1,2) or json_body["System_Id"]!=0 or
-                not 1<=json_body["From"]<=json_body["To"]<=800 or
-                json_body["To"]-json_body["From"]>=20):
-            raise DiagnosticProblem("Недопустимый запрос списка Etender.",stage="tender_source",code="BAD_LIST_REQUEST")
+        etender = url == "https://apietender.uzex.uz/api/common/TradeList"
+        xarid = url == "https://xarid-api-prequest.uzex.uz/api/Public/GetLots"
+        if etender:
+            allowed = (isinstance(json_body,dict) and set(json_body)=={"From","To","TypeId","System_Id"}
+                       and all(type(v) is int for v in json_body.values())
+                       and json_body["TypeId"] in (1,2) and json_body["System_Id"]==0
+                       and 1<=json_body["From"]<=json_body["To"]<=800
+                       and json_body["To"]-json_body["From"]<20)
+        elif xarid:
+            allowed = (isinstance(json_body,dict) and set(json_body)=={"from","to"}
+                       and all(type(v) is int for v in json_body.values())
+                       and 1<=json_body["from"]<=json_body["to"]<=1800
+                       and json_body["to"]-json_body["from"]<300)
+        else:
+            allowed = False
+        if not allowed:
+            raise DiagnosticProblem("Недопустимый запрос публичного списка закупок.",stage="tender_source",code="BAD_LIST_REQUEST")
     u=public_url(url)
     try: ips=public_ips(u.hostname)
     except OSError as exc: raise network_problem(exc,"website") from None

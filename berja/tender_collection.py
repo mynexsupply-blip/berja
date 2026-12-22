@@ -19,7 +19,7 @@ FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_nam
 PAGE_SIZE = 1000
 MAX_PAGES = 20
 MAX_SECONDS = 240
-ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja", "shaffof_public"}
+ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja", "shaffof_public", "xarid_public"}
 ACTIVE_STATUSES = {"published", "revised"}
 NOTICE_TYPES = {"invitation for bids", "request for bids", "request for quotations",
                 "request for expression of interest", "request for expressions of interest",
@@ -339,6 +339,11 @@ def run_once():
         elif source["adapter"]=="hayot_public":
             from berja.hayot_collection import collect_hayot
             data = collect_hayot(report,check_active=check_active)
+        elif source["adapter"]=="xarid_public":
+            if source["url"]!="https://xarid.uzex.uz":
+                raise problem("ORIGIN_MISMATCH","Канал не соответствует утверждённой площадке.")
+            from berja.xarid_collection import collect_xarid
+            data=collect_xarid(report,check_active=check_active)
         elif source["adapter"]=="etender_public":
             from berja.etender_collection import collect_etender
             from berja.search_dictionary import Matcher,vocabulary
