@@ -354,12 +354,17 @@ function tenderJobInfo(j){
    for(const [name,info] of Object.entries(r.lists))listInfo.append(el("small",name+": "+(info.status==="error"?info.code:info.status==="pending"?"Не прочитан":"Видно "+info.received+" из "+info.total),"muted"));
    box.append(listInfo)
  }
+ if(r.tanlo_lists){
+   const info=add(el("details"),el("summary","Открытые списки Tanlo"));
+   for(const [name,st] of Object.entries(r.tanlo_lists))info.append(el("small",name+": "+(st.status==="error"?st.code:st.status==="pending"?"Не прочитан":"Видно "+st.received+" из "+st.total),"muted"));
+   box.append(info)
+ }
  if(r.etender_sections){
    const info=add(el("details"),el("summary","Разделы UZEX Etender"));
    for(const [key,st] of Object.entries(r.etender_sections))info.append(el("small",`${key==="tender"?"Тендеры":"Отборы"}: ${st.received||0} из ${st.total??"?"} · ${st.pages||0} стр. · ${{complete:"Обработан",partial:"Частично",limited:"Лимит",error:st.code||"Ошибка",pending:"Не завершён"}[st.status]||st.status}`,"muted"));
    box.append(info)
  }
- if(r.details_limit)box.append(el("small",`Уникальных карточек: ${r.unique_cards||0} · Подробностей за запуск: ${r.details_fetched||0} из ${r.details_limit} · ${r.etender_sections?"С подробностями":"Всего со ссылкой"}: ${r.details_available||0}`,"muted"));
+ if(r.details_limit)box.append(el("small",`Уникальных карточек: ${r.unique_cards||0} · Подробностей за запуск: ${r.details_fetched||0} из ${r.details_limit} · ${r.etender_sections||r.tanlo_lists?"С подробностями":"Всего со ссылкой"}: ${r.details_available||0}`,"muted"));
  if(r.sections){
    const names={tender:"Тендеры",selection:"Отборы",request_proposals:"Запросы предложений",reduction:"Аукционы",local_reduction:"Местные аукционы"};
    const statuses={complete:"Обработан",partial:"Частично",limited:"Лимит страниц",error:"Ошибка",blocked:"Запрещён",pending:"Не завершён"};

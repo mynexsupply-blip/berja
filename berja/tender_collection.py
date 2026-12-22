@@ -19,7 +19,7 @@ FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_nam
 PAGE_SIZE = 1000
 MAX_PAGES = 20
 MAX_SECONDS = 240
-ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public"}
+ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public"}
 ACTIVE_STATUSES = {"published", "revised"}
 NOTICE_TYPES = {"invitation for bids", "request for bids", "request for quotations",
                 "request for expression of interest", "request for expressions of interest",
@@ -287,6 +287,17 @@ def run_once():
             def score(row):
                 return max((h["weight"] for h in matcher.match(row["title"]+" "+row.get("_category",""))),default=0)
             data=collect_etender(report,check_active=check_active,score=score,previous=previous)
+        elif source["adapter"]=="tanlo_public":
+            from berja.tanlo_collection import collect_tanlo
+            from berja.search_dictionary import Matcher,vocabulary
+            with db() as conn:
+                matcher=Matcher(vocabulary(conn))
+                previous={r["external_id"]:r["detail_checked_at"] for r in conn.execute(
+                    "SELECT external_id,detail_checked_at FROM tenders WHERE source_id=%s AND detail_checked_at IS NOT NULL",
+                    (job["source_id"],)).fetchall()}
+            def score(row):
+                return max((h["weight"] for h in matcher.match(row["title"])),default=0)
+            data=collect_tanlo(report,check_active=check_active,score=score,previous=previous)
         elif source["adapter"]=="tenderinfo_public":
             from berja.public_procurement import collect_tenderinfo
             from berja.search_dictionary import Matcher,vocabulary

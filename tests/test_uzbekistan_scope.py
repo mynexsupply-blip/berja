@@ -20,7 +20,7 @@ EXPECTED = {
 
 def test_exact_scope_is_consistent():
     assert APPROVED_SOURCE_URLS == EXPECTED
-    assert ADAPTERS == {"world_bank", "hayot_public", "tenderinfo_public", "etender_public"}
+    assert ADAPTERS == {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public"}
     migration = (Path(__file__).resolve().parents[1] / "migrations/015_uzbekistan_only.sql").read_text()
     assert set(re.findall(r"'(https://[^']+)'", migration)) == EXPECTED
 
