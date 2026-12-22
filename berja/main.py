@@ -362,7 +362,7 @@ def xarid_relay(data:XaridRelayBatch,request:Request):
                 'deadline_on':record.deadline_on,'deadline_local_time':record.deadline_local_time,
                 'budget_amount':record.budget_amount,'budget_currency':record.budget_currency,
                 'buyer_region':record.buyer_region,'track':record.deadline_on is None or record.deadline_on>=today_uz(),
-                'detail_checked_at':datetime.now(ZoneInfo('Asia/Tashkent')).replace(tzinfo=None),
+                'detail_checked_at':datetime.now(ZoneInfo('Asia/Tashkent')),
             })
         report=new_report()
         report.update(pages=1,source_total=len(rows),received=len(rows))
