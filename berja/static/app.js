@@ -29,7 +29,7 @@ function heading(title,sub,action){const h=el("div",null,"heading");add(h,add(el
 function tag(text,kind){return el("span",text,"tag "+(kind||""))}
 function statusTag(status){const s={queued:["В очереди","warn"],processing:["Обработка","warn"],review:["На проверке","warn"],failed:["Ошибка","bad"],duplicate:["Без изменений",""],complete:["Готово","good"],pending:["На проверке","warn"],approved:["Принято","good"],rejected:["Отклонено",""]}[status]||[status||"Не запускался",""];return tag(...s)}
 function table(headers,rows){const wrapper=el("div",null,"tablewrap"),t=el("table"),head=el("tr"),body=el("tbody");headers.forEach(x=>head.append(el("th",x)));for(const row of rows){const tr=el("tr");for(const value of row){let td=el("td");if(value instanceof Node)td.append(value);else td.textContent=value??"—";tr.append(td)}body.append(tr)}return add(wrapper,add(t,add(el("thead"),head),body))}
-function pageControls(container,len,total=null){const bar=el("div",null,"pager"),info=el("span",total===null?"Строки "+(len?offset+1:0)+"–"+(offset+len):(offset+len)+" из "+total,"muted"),row=el("div",null,"row");const prev=button("←",()=>{offset=Math.max(0,offset-100);render()});prev.disabled=offset===0;const next=button("→",()=>{offset+=100;render()});next.disabled=total===null?len<100:offset+len>=total;add(container,add(bar,info,add(row,prev,next)))}
+function pageControls(container,len,total=null,maxOffset=Infinity){const bar=el("div",null,"pager"),info=el("span",total===null?"Строки "+(len?offset+1:0)+"–"+(offset+len):(offset+len)+" из "+total,"muted"),row=el("div",null,"row");const prev=button("←",()=>{offset=Math.max(0,offset-100);render()});prev.disabled=offset===0;const next=button("→",()=>{offset+=100;render()});next.disabled=offset+100>maxOffset||(total===null?len<100:offset+len>=total);add(container,add(bar,info,add(row,prev,next)))}
 async function options(table){if(!refCache[table])refCache[table]=(await api("catalog/"+table+"?limit=200")).rows;return refCache[table]}
 async function inputFor(f,value){
  const label=el("label",f.label,["textarea","json","file"].includes(f.type)?"wide":"");let node;
@@ -329,7 +329,9 @@ async function dictionaryView(token){
  workspace.append(table(["Термин","Тип","Вес","Группа"],d.rows.map(t=>[t.term,t.kind,t.weight,t.category||"—"])));pageControls(workspace,d.rows.length,d.total)
 }
 
-let tenderScope="all",tenderIncludeDisabled=false;
+let tenderScope="all",tenderIncludeDisabled=false,tenderPriority="relevant",tenderCategory="",tenderSource="",tenderSort="priority";
+const priorityNames={high:"Высокий приоритет",promising:"Перспективные",review:"На анализ",no_match:"Без совпадений",rejected:"Не подходят"};
+const priorityReasons={manual_reject:"Отмечено вами как неподходящее",manual_suitable:"Подтверждено вами",strong_identity:"Модель / артикул из справочника",specific_match:"Совпадение по номенклатуре",ambiguous_match:"Бренд, общий термин или неоднозначный номер",no_match:"В справочнике пока нет совпадений"};
 function tenderJobInfo(j){
  if(!j.job_status&&!j.status)return el("span","Не запускался","muted");
  const r=j.report||{},status=j.job_status||j.status,box=el("div",null,"tender-job");
@@ -346,12 +348,31 @@ function tenderJobInfo(j){
  return box
 }
 async function tenderView(token){
- const [sources,rows,jobs]=await Promise.all([
-   api("tender-sources"),api("tenders?offset="+offset+"&scope="+tenderScope+"&include_disabled="+tenderIncludeDisabled+"&q="+encodeURIComponent(query)),api("tender-jobs")
+ const params=new URLSearchParams({offset:String(offset),scope:tenderScope,include_disabled:String(tenderIncludeDisabled),
+   q:query,priority:tenderPriority,category:tenderCategory,sort:tenderSort});
+ if(tenderSource)params.set("source_id",tenderSource);
+ const [sources,data,jobs]=await Promise.all([
+   api("tender-sources"),api("tenders/ranked?"+params),api("tender-jobs")
  ]);if(token!==generation)return;
- heading("Тендеры","Закупки, первоисточники и совпадения по вашему ассортименту",button("Обновить",render));
+ const rows=data.rows,counts=data.counts;
+ heading("Тендеры","Релевантные закупки по вашему действующему ассортименту",add(el("div",null,"row"),
+   button("Площадки",()=>document.getElementById("tender-platforms")?.scrollIntoView({behavior:"smooth"})),button("Обновить",render)));
  const ready=sources.filter(s=>s.adapter),selected=sources.filter(s=>s.search_enabled),active=ready.filter(s=>s.enabled&&s.search_enabled),running=sources.filter(s=>["queued","processing"].includes(s.job_status));
- workspace.append(add(el("div",null,"result-metrics"),resultMetric("Реестр площадок",sources.length),resultMetric("Поиск включён",selected.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length)));
+ const priorityCard=(key,label,count)=>{
+   const b=button("",()=>{tenderPriority=key;offset=0;render()},"rank-card "+key+(tenderPriority===key?" selected":""));
+   b.setAttribute("aria-label","Фильтр: "+label);
+   b.setAttribute("aria-pressed",String(tenderPriority===key));
+   return add(b,el("span",label),el("strong",String(count||0)))
+ };
+ const relevant=counts.high+counts.promising+counts.review;
+ workspace.append(add(el("div",null,"rank-metrics"),
+   priorityCard("relevant","Подходящие и на анализ",relevant),
+   priorityCard("high",priorityNames.high,counts.high),
+   priorityCard("promising",priorityNames.promising,counts.promising),
+   priorityCard("review",priorityNames.review,counts.review),
+   priorityCard("liked","Отмечены вами",data.liked),
+   priorityCard("no_match",priorityNames.no_match,counts.no_match),
+   priorityCard("rejected",priorityNames.rejected,counts.rejected)));
  const searchSwitch=s=>{
    const control=el("button",null,"source-switch");
    control.type="button";control.setAttribute("role","switch");
@@ -375,13 +396,34 @@ async function tenderView(token){
    auto.disabled=!s.search_enabled&&!s.enabled;row.append(run,auto);if(!s.search_enabled)row.append(el("small","Поиск приостановлен","muted"));if(s.next_run_at)row.append(el("small","Следующий сбор: "+new Date(s.next_run_at).toLocaleString("ru-RU"),"muted"));
    return row
  };
- workspace.append(resultSection("Подключение площадок",table(["Площадка","Регион","Поиск","Автосбор","Закупок","Последний сбор","Действия"],[...sources].sort((a,b)=>Number(!!b.adapter)-Number(!!a.adapter)).map(s=>[resultLink(s.url,s.name)||s.name,s.region,searchSwitch(s),s.adapter?tag(!s.search_enabled?(s.enabled?"Пауза":"Выключен"):s.enabled?"Включён":"Вручную",s.enabled&&s.search_enabled?"good":""):tag("Не подключена"),s.tender_count,tenderJobInfo(s),actions(s)]))));
+ const platforms=resultSection("Подключение площадок",table(["Площадка","Регион","Поиск","Автосбор","Закупок","Последний сбор","Действия"],[...sources].sort((a,b)=>Number(!!b.adapter)-Number(!!a.adapter)).map(s=>[resultLink(s.url,s.name)||s.name,s.region,searchSwitch(s),s.adapter?tag(!s.search_enabled?(s.enabled?"Пауза":"Выключен"):s.enabled?"Включён":"Вручную",s.enabled&&s.search_enabled?"good":""):tag("Не подключена"),s.tender_count,tenderJobInfo(s),actions(s)])));
+ platforms.id="tender-platforms";
+ const platformMetrics=add(el("div",null,"result-metrics"),resultMetric("Реестр площадок",sources.length),resultMetric("Поиск включён",selected.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length));
+ platforms.insertBefore(platformMetrics,platforms.lastChild);
  const search=el("input");search.type="search";search.placeholder="Название, позиция, заказчик или номер";search.value=query;
- const scope=el("select");for(const [v,label] of [["all","Все сохранённые"],["open","Подтверждённо открытые"],["deadline","Срок не истёк (вкл. неизвестный статус)"]]){const o=el("option",label);o.value=v;scope.append(o)}scope.value=tenderScope;
- const apply=()=>{query=search.value;tenderScope=scope.value;offset=0;render()};scope.onchange=apply;search.onkeydown=e=>{if(e.key==="Enter")apply()};
+ const select=(options,value,label)=>{
+   const n=el("select");n.setAttribute("aria-label",label);
+   for(const [v,l] of options){const o=el("option",l);o.value=v;n.append(o)}
+   n.value=value;return n
+ };
+ const scope=select([["all","Все сохранённые"],["open","Подтверждённо открытые"],["deadline","Срок не истёк (вкл. неизвестный статус)"]],tenderScope,"Срок и статус");
+ const priorities=select([["relevant","Подходящие и на анализ"],["all","Все закупки"],...Object.entries(priorityNames),["liked","Отмечены вами"]],tenderPriority,"Приоритет закупок");
+ const cats=[["","Все категории"],...data.categories.map(c=>[c,c])];
+ if(tenderCategory&&!data.categories.includes(tenderCategory))cats.push([tenderCategory,tenderCategory+" (отключена)"]);
+ const category=select(cats,tenderCategory,"Категория");
+ const source=select([["","Все площадки"],...sources.map(s=>[String(s.id),s.name])],tenderSource,"Площадка");
+ const sorting=select([["priority","Сначала релевантные"],["newest","Сначала новые"],["deadline","Ближайший срок"]],tenderSort,"Сортировка");
+ const apply=()=>{
+   query=search.value;tenderScope=scope.value;tenderPriority=priorities.value;tenderCategory=category.value;
+   tenderSource=source.value;tenderSort=sorting.value;offset=0;render()
+ };
+ for(const control of [scope,priorities,category,source,sorting])control.onchange=apply;
+ search.onkeydown=e=>{if(e.key==="Enter")apply()};
  const showDisabled=el("input");showDisabled.type="checkbox";showDisabled.checked=tenderIncludeDisabled;
  showDisabled.onchange=()=>{tenderIncludeDisabled=showDisabled.checked;apply()};
- const header=add(el("div",null,"row tender-filter"),search,scope,button("Найти",apply));
+ const header=add(el("div",null,"tender-rank-filters"),
+   add(el("div",null,"row tender-filter"),search,button("Найти",apply,"primary")),
+   add(el("div",null,"rank-selects"),priorities,scope,source,category,sorting));
  const archiveLabel=add(el("label",null,"source-archive"),showDisabled,el("span","Показать сохранённые закупки выключенных площадок"));
  const formattedDeadline=t=>t.deadline_on?add(el("div"),el("strong",t.deadline_on),t.deadline_local_time?el("small",t.deadline_local_time+" (время источника)","muted"):null):"Не указан";
  const title=t=>{
@@ -389,9 +431,47 @@ async function tenderView(token){
    if(t.description)node.append(add(el("details",null,"tender-details"),el("summary","Позиции и описание"),el("p",t.description,"break")));
    return node
  };
- const lots=add(el("section",null,"surface result-section"),el("h2","Закупки"),header,archiveLabel,
-    el("p","Открытые — только подтверждённые статусом и сроком. Hayot может передавать срок без статуса; сверяйте его в первоисточнике. Вес совпадения — не вероятность.","muted"),
-    rows.length?table(["Тендер","Площадка / заказчик","Срок подачи","Статус источника","Вес","Совпадения"],rows.map(t=>[title(t),add(el("div"),el("strong",t.source),el("small",t.buyer||"—","muted")),formattedDeadline(t),t.notice_status||"Не указан",tag(String(t.score),t.score>=55?"good":""),t.hits.map(h=>h.term).join(", ")||"—"])):el("p","Закупки не найдены. Запустите сбор или измените фильтр.","notice"));
- pageControls(lots,rows.length);workspace.append(lots);
+ const priorityCell=t=>add(el("div",null,"tender-priority"),
+   tag(priorityNames[t.priority]||priorityNames.no_match,t.priority==="high"?"good":t.priority==="review"?"warn":t.priority==="rejected"?"bad":""),
+   add(el("div",null,"row rank-score"),tag(String(t.score),t.score>=80?"good":""),el("small","Вес","muted")),
+   el("small",priorityReasons[t.reason]||"","muted"));
+ const evidenceCell=t=>{
+   if(!t.hits.length)return el("span","—","muted");
+   const box=el("div",null,"rank-evidence");
+   for(const h of t.hits.slice(0,3))box.append(tag(h.term));
+   if(t.hits.length>3){
+     const more=add(el("details",null,"tender-details"),el("summary","Ещё "+(t.hits.length-3)+" совпадений"));
+     for(const h of t.hits.slice(3))more.append(el("small",h.term+" · "+h.weight,"muted"));
+     box.append(more)
+   }
+   if(t.categories.length)box.append(el("small",t.categories.join(" · "),"muted"));
+   return box
+ };
+ const feedbackCell=t=>{
+   const box=el("div",null,"tender-feedback");
+   const setDecision=async decision=>{
+     for(const b of box.querySelectorAll("button"))b.disabled=true;
+     try{await api("tenders/"+t.id+"/feedback",{method:"PUT",body:{decision,note:t.feedback_note||""}});
+       notify(decision==="clear"?"Отметка снята":"Отметка сохранена");offset=0;render()
+     }catch(e){for(const b of box.querySelectorAll("button"))b.disabled=false;notify(e.message)}
+   };
+   const yes=button("Подходит",()=>setDecision("suitable"),t.feedback==="suitable"?"feedback-yes selected":"feedback-yes");
+   const no=button("Не подходит",()=>setDecision("unsuitable"),t.feedback==="unsuitable"?"feedback-no selected":"feedback-no");
+   yes.setAttribute("aria-pressed",String(t.feedback==="suitable"));no.setAttribute("aria-pressed",String(t.feedback==="unsuitable"));
+   box.append(yes,no);
+   if(t.feedback)box.append(button("Снять отметку",()=>setDecision("clear"),"feedback-clear"));
+   if(t.feedback_note)box.append(el("small",t.feedback_note,"muted"));
+   return box
+ };
+ const lots=add(el("section",null,"surface result-section ranked-lots"),el("h2","Закупки"),header,archiveLabel,
+    el("p",`Найдено: ${data.total} · Проверено по текущему справочнику: ${data.scanned}. Вес совпадения — не вероятность. Статус и срок сверяйте в первоисточнике.`,"muted"),
+    rows.length?table(["Тендер","Площадка / заказчик","Срок / статус","Приоритет","Совпадения","Моя оценка"],rows.map(t=>[
+      title(t),add(el("div"),el("strong",t.source),el("small",t.buyer||"—","muted")),
+      add(el("div"),typeof formattedDeadline(t)==="string"?el("span",formattedDeadline(t)):formattedDeadline(t),el("small",t.notice_status||"Статус не указан","muted")),
+      priorityCell(t),evidenceCell(t),feedbackCell(t)
+    ])):el("p","Нет закупок по выбранному фильтру. Измените приоритет или другие параметры поиска.","notice"));
+ pageControls(lots,rows.length,data.total,data.max_offset);
+ if(offset+100>data.max_offset&&offset+rows.length<data.total)lots.append(el("p","Уточните фильтр для просмотра следующих записей.","muted"));
+ workspace.append(lots,platforms);
  workspace.append(resultSection("История сбора",jobs.length?table(["ID","Площадка","Запуск","Результат"],jobs.map(j=>[j.id,j.source,j.scheduled?"Автоматически":"Вручную",tenderJobInfo(j)])):el("p","История пока пуста.","muted")));
 }

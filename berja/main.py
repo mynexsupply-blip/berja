@@ -315,6 +315,43 @@ def tender_list(offset:int=Query(0,ge=0),scope:Literal['all','open','deadline']=
         row['hits']=hits[:10]
     return rows
 
+@app.get('/api/tenders/ranked')
+def tender_ranked(
+    offset:int=Query(0,ge=0,le=10000),
+    scope:Literal['all','open','deadline']='all',
+    q:str=Query('',max_length=200),
+    include_disabled:bool=False,
+    source_id:int|None=Query(None,gt=0),
+    priority:Literal['all','relevant','high','promising','review','no_match','rejected','liked']='relevant',
+    category:str=Query('',max_length=200),
+    sort:Literal['priority','newest','deadline']='priority',
+):
+    from berja.tender_relevance import ranked_tenders
+    with db() as conn:
+        return ranked_tenders(conn,offset=offset,scope=scope,q=q,include_disabled=include_disabled,
+            source_id=source_id,priority=priority,category=category,sort=sort)
+
+class TenderFeedback(BaseModel):
+    decision:Literal['suitable','unsuitable','clear']
+    note:str=Field('',max_length=1000)
+
+@app.put('/api/tenders/{id}/feedback')
+def tender_feedback(id:int,data:TenderFeedback,request:Request):
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM tenders WHERE id=%s FOR UPDATE",(id,)).fetchone():
+            raise HTTPException(404,'Закупка не найдена.')
+        if data.decision=='clear':
+            conn.execute("DELETE FROM tender_feedback WHERE tender_id=%s",(id,))
+            decision=None
+        else:
+            conn.execute("""INSERT INTO tender_feedback(tender_id,decision,note,actor) VALUES(%s,%s,%s,%s)
+                ON CONFLICT(tender_id) DO UPDATE SET decision=excluded.decision,
+                note=excluded.note,actor=excluded.actor,updated_at=now()""",
+                (id,data.decision,data.note.strip(),request.state.actor))
+            decision=data.decision
+        audit(conn,request.state.actor,'feedback','tenders',id,{'decision':decision})
+    return {'tender_id':id,'decision':decision}
+
 @app.get('/api/summary')
 def summary():
     with db() as conn:

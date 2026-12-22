@@ -349,6 +349,27 @@ def scenario(page, url):
     expect(switch).to_have_attribute("aria-checked","true")
     expect(wb.get_by_role("button",name="Собрать сейчас")).to_be_enabled()
     check("per-source master switch, disabled collection, archived results preserved")
+    expect(lot.get_by_text("Высокий приоритет",exact=True)).to_be_visible()
+    page.get_by_role("button",name="Фильтр: Высокий приоритет",exact=True).click()
+    expect(lot).to_be_visible()
+    tid=api("tenders/ranked?priority=high")["rows"][0]["id"]
+    with page.expect_response(lambda r: r.url.endswith(f"/api/tenders/{tid}/feedback") and r.request.method=="PUT") as negative:
+        lot.get_by_role("button",name="Не подходит",exact=True).click()
+    assert negative.value.ok
+    expect(lot).to_have_count(0)
+    page.get_by_role("button",name="Фильтр: Не подходят",exact=True).click()
+    expect(lot).to_be_visible()
+    expect(lot.get_by_role("button",name="Не подходит",exact=True)).to_have_attribute("aria-pressed","true")
+    with page.expect_response(lambda r: r.url.endswith(f"/api/tenders/{tid}/feedback") and r.request.method=="PUT") as positive:
+        lot.get_by_role("button",name="Подходит",exact=True).click()
+    assert positive.value.ok
+    page.get_by_role("button",name="Фильтр: Отмечены вами",exact=True).click()
+    expect(lot).to_be_visible()
+    expect(lot.get_by_role("button",name="Подходит",exact=True)).to_have_attribute("aria-pressed","true")
+    lot.get_by_role("button",name="Снять отметку",exact=True).click()
+    expect(lot).to_have_count(0)
+    check("ranked tender views, negative/positive feedback, reset")
+
 
 
 

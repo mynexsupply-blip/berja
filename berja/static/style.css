@@ -84,3 +84,20 @@
 .source-archive input{width:auto;min-width:0;accent-color:#0d897b}
 .tender-details summary{cursor:pointer;color:#146d67;font-size:.8rem;margin-top:.35rem}
 .tender-details p{white-space:pre-wrap;font-size:.78rem;max-height:220px;overflow:auto}
+
+/* Ranked opportunities: real filters, not decorative summary badges. */
+.rank-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-bottom:18px}
+.rank-card{display:flex;flex-direction:column;text-align:left;align-items:flex-start;gap:8px;min-height:86px;padding:13px 14px;border-radius:12px;background:var(--surface,#fff);border:1px solid #dce4e8;color:#314958;white-space:normal;line-height:1.25}
+.rank-card span{font-size:.78rem;font-weight:600}.rank-card strong{font-size:1.6rem;line-height:1.1;color:#143a4a}
+.rank-card.high strong,.rank-card.liked strong{color:#087969}.rank-card.review strong{color:#9a690b}.rank-card.rejected strong{color:#a24444}
+.rank-card.selected{background:#edf7f5;border-color:#138f7e;box-shadow:inset 0 0 0 1px #138f7e}.rank-card:focus-visible{outline:2px solid #138f7e;outline-offset:2px}
+.tender-rank-filters{display:grid;gap:10px;margin:12px 0}
+.rank-selects{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}
+.rank-selects select{min-width:0;width:100%;font-size:.82rem}
+.ranked-lots td{vertical-align:top}.tender-priority{display:flex;flex-direction:column;align-items:flex-start;gap:5px;min-width:138px}
+.rank-score{gap:5px}.rank-evidence{display:flex;flex-wrap:wrap;gap:5px;align-items:flex-start;max-width:235px;min-width:150px}.rank-evidence .tag{white-space:normal;overflow-wrap:anywhere}.rank-evidence>small{width:100%}
+.tender-feedback{display:flex;flex-direction:column;align-items:stretch;gap:5px;min-width:108px}.tender-feedback button{font-size:.78rem;padding:6px 9px}
+.tender-feedback .feedback-yes.selected{background:#d9f2e7;border-color:#3b9a79;color:#08654b}.tender-feedback .feedback-no.selected{background:#f9e5e5;border-color:#c78585;color:#912c2c}
+.tender-feedback .feedback-clear{border:none;background:none;color:#536c78;padding:3px}
+#tender-platforms{scroll-margin-top:76px}
+@media(max-width:720px){.rank-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.rank-card{min-height:78px;padding:10px}.rank-selects{grid-template-columns:repeat(2,minmax(0,1fr))}}

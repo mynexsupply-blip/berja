@@ -1,0 +1,122 @@
+"""Deterministic ranking of the entire filtered saved tender set.
+
+Raw matches are evidence, not an assertion of compatibility or a probability.
+Feedback affects only the selected procedure, never discards stored lots or
+globally modifies a supplier's catalogue.
+"""
+from heapq import nsmallest
+from berja.search_dictionary import Matcher, norm, vocabulary
+
+PRIORITIES = ("high", "promising", "review", "no_match", "rejected")
+INTERESTING = frozenset(("high", "promising", "review"))
+GENERIC_CATEGORY = "Запасные части и комплектующие"
+MAX_OFFSET = 10000
+
+
+def classify(hits, decision=None):
+    score = max((h["weight"] for h in hits), default=0)
+    categories = sorted({h["category"] for h in hits if h.get("category")})
+    specific = any(h["weight"] >= 55 and (
+        h.get("kind") == "category" and h.get("category") != GENERIC_CATEGORY
+        or h.get("kind") == "knowledge_term" and h.get("category") != GENERIC_CATEGORY
+        and bool(h.get("category"))
+    ) for h in hits)
+    if decision == "unsuitable":
+        priority, reason = "rejected", "manual_reject"
+    elif decision == "suitable":
+        priority, reason = "high", "manual_suitable"
+    elif score >= 80:
+        priority, reason = "high", "strong_identity"
+    elif score >= 65 or specific:
+        priority, reason = "promising", "specific_match"
+    elif score:
+        priority, reason = "review", "ambiguous_match"
+    else:
+        priority, reason = "no_match", "no_match"
+    # Repeated aliases or the same identifier from multiple records should not
+    # fill up the evidence list or artificially inflate the maximum score.
+    evidence = []
+    seen = set()
+    for hit in sorted(hits, key=lambda h: -h["weight"]):
+        key = norm(hit["term"])
+        if key and key not in seen:
+            evidence.append(hit)
+            seen.add(key)
+        if len(evidence) == 10:
+            break
+    return {"score":score, "priority":priority, "reason":reason,
+            "hits":evidence, "categories":categories}
+
+
+def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
+                   priority, category, sort):
+    # All statements share one consistent read snapshot (dictionary + lots).
+    conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    terms = vocabulary(conn)
+    matcher = Matcher(terms)
+    categories = [r["name"] for r in conn.execute(
+        "SELECT name FROM categories WHERE enabled ORDER BY priority DESC,name").fetchall()]
+    pattern = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    counts = dict.fromkeys(PRIORITIES, 0)
+    manually_suitable = 0
+    scanned = 0
+    total = 0
+
+    def ranked_rows():
+        nonlocal manually_suitable, scanned, total
+        # Server cursor streams the matching population, not a chronological
+        # 100-row page. Only the best requested offset+100 results stay in RAM.
+        with conn.cursor(name="ranked_tender_candidates") as cur:
+            cur.itersize = 500
+            cur.execute("""SELECT t.id,t.title,t.description,t.deadline_on,t.published_on,t.updated_at,
+                f.decision,f.note,f.updated_at AS feedback_at
+                FROM tenders t JOIN tender_sources s ON s.id=t.source_id
+                LEFT JOIN tender_feedback f ON f.tender_id=t.id
+                WHERE (%s OR s.search_enabled) AND (%s::bigint IS NULL OR t.source_id=%s)
+                AND (%s='all'
+                    OR (%s='deadline' AND lower(t.notice_status) IN ('','published','revised')
+                        AND t.deadline_on >= (now() AT TIME ZONE 'Asia/Tashkent')::date)
+                    OR (%s='open' AND lower(t.notice_status) IN ('published','revised')
+                        AND t.deadline_on >= (now() AT TIME ZONE 'Asia/Tashkent')::date))
+                AND (t.title ILIKE %s OR t.description ILIKE %s OR t.buyer ILIKE %s
+                    OR t.reference_no ILIKE %s OR t.external_id ILIKE %s)
+                ORDER BY t.published_on DESC NULLS LAST,t.updated_at DESC,t.id DESC""",
+                (include_disabled,source_id,source_id,scope,scope,scope,*([pattern]*5)))
+            for sequence, row in enumerate(cur):
+                scanned += 1
+                match = classify(matcher.match(row["title"]+" "+row["description"]),row["decision"])
+                if category and category not in match["categories"]:
+                    continue
+                tier=match["priority"]
+                counts[tier] += 1
+                if row["decision"] == "suitable":
+                    manually_suitable += 1
+                if priority == "relevant":
+                    include=tier in INTERESTING
+                elif priority == "liked":
+                    include=row["decision"] == "suitable"
+                else:
+                    include=priority == "all" or tier == priority
+                if not include:
+                    continue
+                total += 1
+                if sort == "priority":
+                    key=(PRIORITIES.index(tier),-match["score"],sequence)
+                elif sort == "deadline":
+                    deadline=row["deadline_on"]
+                    key=(deadline is None,deadline.toordinal() if deadline else 0,sequence)
+                else:
+                    key=(sequence,)
+                yield key, row["id"], {**match,"feedback":row["decision"],
+                    "feedback_note":row["note"] or "","feedback_at":row["feedback_at"]}
+
+    selected=nsmallest(offset+100,ranked_rows(),key=lambda item:item[0])[offset:]
+    ids=[item[1] for item in selected]
+    rows={}
+    if ids:
+        full=conn.execute("""SELECT t.*,s.name AS source FROM tenders t
+            JOIN tender_sources s ON s.id=t.source_id WHERE t.id=ANY(%s)""",(ids,)).fetchall()
+        rows={r["id"]:r for r in full}
+    return {"rows":[{**rows[i],**result} for _,i,result in selected],
+            "total": total,"scanned":scanned,"counts":counts,"liked":manually_suitable,
+            "categories":categories,"max_offset":MAX_OFFSET}
