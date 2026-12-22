@@ -343,7 +343,12 @@ def run_once():
             if source["url"]!="https://xarid.uzex.uz":
                 raise problem("ORIGIN_MISMATCH","Канал не соответствует утверждённой площадке.")
             from berja.xarid_collection import collect_xarid
-            data=collect_xarid(report,check_active=check_active)
+            with db() as conn:
+                previous={r["external_id"]:{"detail_checked_at":r["detail_checked_at"],"deadline_on":r["deadline_on"]}
+                          for r in conn.execute(
+                    "SELECT external_id,detail_checked_at,deadline_on FROM tenders WHERE source_id=%s",
+                    (job["source_id"],)).fetchall()}
+            data=collect_xarid(report,check_active=check_active,previous=previous)
         elif source["adapter"]=="etender_public":
             from berja.etender_collection import collect_etender
             from berja.search_dictionary import Matcher,vocabulary

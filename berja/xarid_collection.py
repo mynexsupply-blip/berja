@@ -173,11 +173,12 @@ def parse_detail(raw, listed):
     }
 
 
-def collect_xarid(report, *, reader=None, poster=None, check_active=lambda: None):
+def collect_xarid(report, *, reader=None, poster=None, check_active=lambda: None, previous=None):
     """Read six 300-row ranges and at most 40 detail records per run."""
     r = PublicReader(ROOT, reader or fetch, check_active)
     post = poster or (lambda url, types, body: fetch(url, types, json_body=body))
     by_id = {}
+    previous = previous or {}
     ranges = [(i * PAGE_SIZE + 1, (i + 1) * PAGE_SIZE) for i in range(MAX_PAGES)]
     for start, end in ranges:
         check_active()
@@ -215,10 +216,29 @@ def collect_xarid(report, *, reader=None, poster=None, check_active=lambda: None
     report["source_total"] = len(by_id)
     ordered = sorted(by_id.values(), key=lambda row: str(
         pick(row, ("endDate", "end_date", "deadline", "finishDate", "dateEnd")) or "9999"))
-    selected = ordered[:MAX_DETAILS]
-    if len(ordered) > MAX_DETAILS:
+    today = today_uz()
+    eligible = []
+    for item in ordered:
+        deadline = local_datetime(pick(item, ("endDate", "end_date", "deadline", "finishDate", "dateEnd")))
+        if deadline and deadline.date() < today:
+            report["excluded"] += 1
+            continue
+        saved = previous.get(item["_id"]) or {}
+        checked = saved.get("detail_checked_at") if isinstance(saved, dict) else saved
+        saved_deadline = saved.get("deadline_on") if isinstance(saved, dict) else None
+        changed_deadline = bool(deadline and saved_deadline and deadline.date() != saved_deadline)
+        stale = not checked
+        if checked:
+            try:
+                stale = (datetime.now().astimezone() - checked).total_seconds() >= 7 * 86400
+            except (TypeError, ValueError):
+                stale = True
+        if stale or changed_deadline:
+            eligible.append(item)
+    selected = eligible[:MAX_DETAILS]
+    if len(eligible) > MAX_DETAILS:
         report["partial"] = True
-        report["details_deferred"] = len(ordered) - MAX_DETAILS
+        report["details_deferred"] = len(eligible) - MAX_DETAILS
     results = []
     for item in selected:
         check_active()
