@@ -1,65 +1,325 @@
-"""Optional Playwright end-to-end test. Run only against a new disposable DB."""
+"""Full browser + API + PostgreSQL + worker smoke test with synthetic fixtures.
+
+No requests to external suppliers, Google or procurement platforms.
+Requires a NEW, empty database whose name ends in _test.
+"""
+import json
 import os
 import sys
 import threading
 import time
+from datetime import timedelta
+from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-if os.getenv('BERJA_TEST_DB')!='1':
-    raise SystemExit("Use a new disposable PostgreSQL DB and BERJA_TEST_DB=1.")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import uvicorn
-from playwright.sync_api import sync_playwright
+from openpyxl import Workbook
+from playwright.sync_api import sync_playwright, expect
+from pypdf import PdfWriter
+from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
 from berja.main import app
 from berja.worker import run_once
 from berja.migrate import migrate
+from berja.db import db
+from berja.diagnostics import DiagnosticProblem
+from berja.gemini import GeminiProblem
+from berja.tender_collection import today_uz
+from tests.safety import require_empty_test_db
 
-os.environ['ADMIN_USER']='admin'
-os.environ['ADMIN_PASSWORD']='synthetic-browser-test-password-only'
+PASSWORD = "synthetic-browser-test-password-only"
+ORIGIN = "https://example.org"
+PRODUCT = "Synthetic E2E M100 excavator"
+PART = "ZZ-E2E-98765"
 
-migrate()
-server=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=18347,log_level='error'))
-threading.Thread(target=server.run,daemon=True).start()
-for i in range(50):
-    if server.started: break
-    time.sleep(.1)
-assert server.started
-with sync_playwright() as p:
-    browser=p.chromium.launch(**({'executable_path':os.environ['BERJA_CHROMIUM']} if os.getenv('BERJA_CHROMIUM') else {}),args=['--no-sandbox','--disable-dev-shm-usage','--disable-gpu','--single-process','--no-zygote'])
-    page=browser.new_page(http_credentials={'username':'admin','password':os.environ['ADMIN_PASSWORD']},viewport={'width':1440,'height':900})
-    page.set_default_timeout(6000)
-    errors=[]
-    page.on('pageerror',lambda e:errors.append(str(e)))
-    try:
-        page.goto('http://127.0.0.1:18347/')
-        page.get_by_role('heading',name='Обзор каталога').wait_for()
-        page.get_by_role('link',name='Поставщики').click()
-        page.get_by_role('heading',name='Поставщики').wait_for()
-        page.get_by_role('button',name='+ Добавить').click()
-        page.get_by_label('Название',exact=True).fill('Demo Test')
-        page.get_by_role('button',name='Сохранить').click()
-        page.get_by_text('Demo Test',exact=True).wait_for()
-        page.get_by_role('link',name='Каталоги / импорт').click()
-        page.get_by_role('button',name='+ Excel / PDF').click()
-        page.locator('[name=supplier_id]').fill('1')
-        page.locator('[name=name]').fill('Demo catalog')
-        page.locator('[name=file]').set_input_files({'name':'demo.csv','mimeType':'text/csv','buffer':b'Name;SKU\nDemo hammer;X001\n'})
-        page.get_by_role('button',name='Загрузить',exact=True).click()
-        page.get_by_text('Demo catalog',exact=True).first.wait_for()
+
+def xlsx_bytes():
+    book = Workbook()
+    book.active.append(["Name", "Brand", "MPN", "Price"])
+    book.active.append(["Hydraulic pump E2E", "Synthetic E2E", PART, 123])
+    book.active.append(["Hydraulic pump E2E", "Synthetic E2E", PART, 123])
+    buf = BytesIO()
+    book.save(buf)
+    return buf.getvalue()
+
+
+def pdf_bytes():
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+                             NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica")})
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+    content = DecodedStreamObject()
+    content.set_data(b"BT /F1 18 Tf 50 700 Td (Synthetic PDF hydraulic pump PD100) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    buf = BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def check(name):
+    print("PASS:", name, flush=True)
+
+
+def scenario(page, url):
+    def api(path, method="GET", data=None, status=None):
+        r = page.request.fetch(url + "/api/" + path, method=method,
+                               headers={"X-Berja-Request": "1"}, data=data)
+        assert r.status == status if status is not None else r.ok, (path, r.status, r.text())
+        return r.json() if r.ok else None
+
+    def nav(label, heading):
+        page.get_by_role("link", name=label).click()
+        expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
+
+    def refresh():
+        page.get_by_role("button", name="Обновить", exact=True).click()
+
+    def supplier_id():
+        return api("catalog/suppliers")["rows"][0]["id"]
+
+    def job(name):
+        return next(r for r in api("jobs") if r["source"] == name)
+
+    def results(name):
+        refresh()
+        row = page.get_by_role("row").filter(has_text=name).filter(
+            has=page.get_by_role("button", name="Результаты импорта"))
+        row.first.get_by_role("button", name="Результаты импорта").click()
+        j = job(name)
+        expect(page.get_by_role("heading", name=f"Результаты импорта №{j['id']}")).to_be_visible()
+        return api(f"jobs/{j['id']}/results")
+
+    def upload(name, filename, data, mime):
+        nav("Каталоги / импорт", "Каталоги и импорт")
+        page.get_by_role("button", name="+ Excel / PDF").click()
+        page.locator("[name=supplier_id]").select_option(str(supplier_id()))
+        page.locator("[name=name]").fill(name)
+        page.locator("[name=file]").set_input_files(
+            {"name": filename, "mimeType": mime, "buffer": data})
+        page.get_by_role("button", name="Загрузить", exact=True).click()
+        expect(page.get_by_text(name, exact=True).first).to_be_visible()
+        with patch("berja.worker.enrich", side_effect=AssertionError("Private file sent to AI")) as ai:
+            assert run_once()
+            ai.assert_not_called()
+        return results(name)
+
+    assert page.request.get(url + "/healthz").json() == {"status": "ok"}
+    assert page.request.get(url + "/api/summary").status == 401
+    page.goto(url + "/")
+    expect(page.get_by_role("heading", name="Добро пожаловать")).to_be_visible()
+    page.get_by_label("Логин").fill("admin")
+    page.get_by_label("Пароль", exact=True).fill("wrong")
+    page.get_by_role("button", name="Войти в BERJA").click()
+    expect(page.get_by_role("alert")).to_have_text("Неверный логин или пароль.")
+    page.get_by_label("Пароль", exact=True).fill(PASSWORD)
+    page.get_by_role("button", name="Войти в BERJA").click()
+    expect(page.get_by_role("heading", name="Обзор каталога")).to_be_visible()
+    assert page.request.post(url + "/api/catalog/brands", data={"name": "No CSRF"}).status == 403
+    check("health, login, guest denial, CSRF")
+
+    nav("Поставщики", "Поставщики")
+    page.get_by_role("button", name="+ Добавить").click()
+    page.get_by_label("Название", exact=True).fill("Synthetic E2E")
+    page.get_by_role("button", name="Сохранить").click()
+    expect(page.get_by_text("Synthetic E2E", exact=True)).to_be_visible()
+    check("supplier CRUD via browser")
+
+    csv = upload("E2E CSV", "demo.csv", b"Name;SKU\nDemo hammer;X001\n", "text/csv")
+    assert csv["counts"] == {"pending": 1}, csv
+    page.get_by_role("button", name="Перейти к проверке", exact=True).click()
+    page.get_by_role("button", name="Проверить / утвердить").click()
+    page.locator("[name=category_id]").select_option("1")
+    page.get_by_role("button", name="Утвердить", exact=True).click()
+    expect(page.get_by_text("В этой группе нет кандидатов.")).to_be_visible()
+    nav("Товары", "Товары")
+    expect(page.get_by_text("Demo hammer", exact=True)).to_be_visible()
+    check("CSV upload, worker, manual approval, product list")
+
+    excel = upload("E2E Excel", "demo.xlsx", xlsx_bytes(),
+                   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    assert excel["counts"] == {"approved": 1}, excel
+    assert excel["job"]["report"]["duplicates"] == 1
+    expect(page.get_by_role("heading", name="Hydraulic pump E2E")).to_be_visible()
+    pid = excel["rows"][0]["product_id"]
+    offers = api("catalog/supplier_offers")["rows"]
+    offer = next(o for o in offers if o["product_id"] == pid)
+    assert offer["price"] is None  # no automatic unverified price
+    check("XLSX local extraction, auto approval, dedup, no automatic price")
+
+    pdf = upload("E2E PDF", "demo.pdf", pdf_bytes(), "application/pdf")
+    assert pdf["counts"] == {"pending": 1}
+    assert pdf["rows"][0]["method"] == "pdf_text"
+    candidates = api("candidates?job_id=" + str(pdf["job"]["id"]))
+    assert "PD100" in candidates[0]["raw"]["text"]
+    check("private PDF text extraction and review (not automatic product recognition)")
+
+    broken = upload("E2E Broken", "bad.xlsx", b"not an Excel file",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    assert broken["job"]["status"] == "failed"
+    expect(page.get_by_role("heading", name="Ошибки и предупреждения")).to_be_visible()
+    check("corrupt file safely fails with diagnostics")
+
+    nav("Каталоги / импорт", "Каталоги и импорт")
+    page.get_by_role("button", name="+ Сайт").click()
+    page.locator("[name=supplier_id]").select_option(str(supplier_id()))
+    page.locator("[name=name]").fill("E2E Site")
+    page.locator("[name=url]").fill(ORIGIN + "/products")
+    page.get_by_role("button", name="Добавить источник").click()
+    expect(page.get_by_text("E2E Site", exact=True).first).to_be_visible()
+    product = ('<script type="application/ld+json">' + json.dumps({
+        "@type": "Product", "name": PRODUCT, "brand": {"name": "Synthetic E2E"},
+        "model": "M100", "mpn": "ZZ-M100",
+        "additionalProperty": [{"name": "Power", "value": "100 kW"}]
+    }) + '</script>').encode()
+    pages = {
+        ORIGIN + "/robots.txt": b"User-agent: *\nDisallow: /private",
+        ORIGIN + "/products": b'<a href="/products/model">equipment catalog</a>',
+        ORIGIN + "/products/model": product + b'<nav>Contact us</nav>',
+    }
+    def web_fetch(address, types):
+        return pages[address]
+    with patch("berja.crawler.fetch", side_effect=web_fetch):
         assert run_once()
-        page.get_by_role('button',name='Обновить').click()
-        page.get_by_role('button',name='Проверить',exact=True).click()
-        page.get_by_role('button',name='Проверить / утвердить').click()
-        page.locator('[name=category_id]').fill('1')
-        page.get_by_role('button',name='Утвердить',exact=True).click()
-        page.get_by_text('В этой группе нет кандидатов.').wait_for()
-        page.get_by_role('link',name='Товары').click()
-        page.get_by_text('Demo hammer',exact=True).wait_for()
-        assert not errors,errors
-        if os.getenv('BERJA_SCREENSHOT'): page.screenshot(path=os.environ['BERJA_SCREENSHOT'])
-        print('BROWSER PASS: dashboard, supplier, CSV upload, worker, review, product list')
-    except Exception:
-        print('Browser form error:',page.locator('#formError').inner_text())
-        raise
-    finally:
-        browser.close()
+    site = results("E2E Site")
+    assert site["counts"] == {"approved": 1}, site
+    assert site["rows"][0]["url"] == ORIGIN + "/products/model"
+    expect(page.get_by_role("heading", name=PRODUCT)).to_be_visible()
+    page.get_by_text("Характеристики (1)", exact=True).click()
+    expect(page.get_by_text("100 kW", exact=True)).to_be_visible()
+    sid = site["job"]["source_id"]
+    api(f"jobs/{site['job']['id']}/reprocess", "POST", {})
+    with patch("berja.crawler.fetch", side_effect=AssertionError("Snapshot re-fetched")):
+        assert run_once()
+    assert api("catalog/products?q=" + PRODUCT)["total"] == 1
+    api(f"sources/{sid}/schedule?enabled=true", "POST")
+    with db() as conn:
+        conn.execute("UPDATE catalog_sources SET next_refresh_at=now()-interval '1 minute' WHERE id=%s", (sid,))
+    with patch("berja.crawler.fetch", side_effect=web_fetch):
+        assert run_once()
+    assert job("E2E Site")["scheduled"]
+    assert not run_once()
+    api(f"sources/{sid}/schedule?enabled=false", "POST")
+    check("website crawl, model/MPN/spec/source, snapshot dedup, scheduled refresh")
+
+    # Exercise error display from the worker without a real AI key.
+    api("settings/gemini", "PUT", {"key": "test-only-fake-key", "model": "gemini-e2e", "enabled": True})
+    assert "test-only-fake-key" not in json.dumps(api("settings/gemini"))
+    api(f"sources/{sid}/run", "POST", {})
+    with patch("berja.worker.crawl", return_value=([(ORIGIN + "/products", b"<main>Excavator M200</main>")], [], False)), \
+         patch("berja.worker.enrich", side_effect=GeminiProblem("Synthetic quota exceeded", code="RESOURCE_EXHAUSTED", http_status=429, fatal=True)):
+        assert run_once()
+    nav("Каталоги / импорт", "Каталоги и импорт")
+    diagnostic = results("E2E Site")
+    assert diagnostic["job"]["report"]["ai_errors"] == 1
+    expect(page.get_by_text("RESOURCE_EXHAUSTED", exact=True)).to_be_visible()
+    expect(page.get_by_text("HTTP 429", exact=True)).to_be_visible()
+    api("settings/gemini", "PUT", {"model": "gemini-e2e", "clear": True})
+    check("Gemini key secrecy and quota error visible in admin (simulated API)")
+
+    nav("База знаний", "База знаний")
+    code = "KB-E2E-123456"
+    pack = json.dumps({"version": 1, "entries": [{
+        "kind": "part", "brand": "Synthetic E2E", "key": code,
+        "name": "Synthetic knowledge part", "category": "Запасные части и комплектующие",
+        "evidence": [{"document": "synthetic.xlsx", "locator": "Sheet1 row 2"}]
+    }]}).encode()
+    for label in ["Добавлено: 1", "Без изменений: 1"]:
+        page.locator("input[type=file]").set_input_files(
+            {"name": "test-pack.json", "mimeType": "application/json", "buffer": pack})
+        page.get_by_role("button", name="Импортировать пакет").click()
+        expect(page.get_by_text(label, exact=False)).to_be_visible()
+    expect(page.get_by_text(code, exact=True)).to_be_visible()
+    page.get_by_text("Источники (1)", exact=True).click()
+    expect(page.get_by_text("Sheet1 row 2", exact=True)).to_be_visible()
+    nav("Поисковый словарь", "Поисковый словарь")
+    page.get_by_placeholder("Вставьте текст тендера для проверки").fill("Supply spare parts " + code)
+    page.get_by_role("button", name="Проверить", exact=True).click()
+    expect(page.get_by_text("Максимальный вес совпадения: 90", exact=True)).to_be_visible()
+    check("private knowledge UI, evidence, repeat import, relevance preview")
+
+    nav("Тендеры", "Тендеры")
+    wb = page.get_by_role("row").filter(has_text="World Bank").filter(
+        has=page.get_by_role("button", name="Собрать сейчас"))
+    source = next(s for s in api("tender-sources") if s["adapter"] == "world_bank")
+    now = today_uz()
+    notice = {"id": "OP999000100", "bid_description": "Supply spare parts " + code,
+              "project_ctry_name": "Uzbekistan", "notice_type": "Invitation for Bids",
+              "notice_status": "Published", "noticedate": now.isoformat(),
+              "submission_deadline_date": (now + timedelta(days=10)).isoformat(),
+              "submission_deadline_time": "15:00", "contact_organization": "Synthetic buyer"}
+    def collect(raw):
+        wb.get_by_role("button", name="Собрать сейчас").click()
+        expect(wb.get_by_role("button", name="Собрать сейчас")).to_be_disabled()
+        with patch("berja.tender_collection.fetch", return_value=json.dumps(
+                {"total": 1, "os": "0", "procnotices": [raw]}).encode()):
+            assert run_once()
+        refresh()
+        expect(wb.get_by_role("button", name="Собрать сейчас")).to_be_enabled()
+        return api("tender-jobs")[0]
+    assert collect(notice)["report"]["inserted"] == 1
+    lot = page.get_by_role("row").filter(has_text=notice["bid_description"])
+    expect(lot.get_by_text("90", exact=True)).to_be_visible()
+    assert api("tenders?scope=open")[0]["score"] == 90
+    assert collect(notice)["report"]["unchanged"] == 1
+    assert collect({**notice, "notice_status": "Cancelled"})["report"]["updated"] == 1
+    assert not api("tenders?scope=open")
+    wb.get_by_role("button", name="Каждые 24 часа").click()
+    expect(wb.get_by_role("button", name="Отключить автосбор")).to_be_visible()
+    with patch("berja.tender_collection.fetch", side_effect=DiagnosticProblem(
+            "Synthetic rate limit", code="HTTP_429", http_status=429, advice="Повторите позже.")):
+        assert run_once()
+    refresh()
+    assert api("tender-jobs")[0]["scheduled"]
+    assert api("tender-jobs")[0]["status"] == "failed"
+    expect(wb.get_by_text("HTTP 429", exact=False)).to_be_visible()
+    wb.get_by_role("button", name="Отключить автосбор").click()
+    expect(wb.get_by_role("button", name="Каждые 24 часа")).to_be_visible()
+    assert not next(s for s in api("tender-sources") if s["id"] == source["id"])["enabled"]
+    check("World Bank fixture transport, collection, exact match, no duplicates, cancellation, auto schedule, HTTP error")
+
+
+def main():
+    require_empty_test_db()
+    os.environ.update(ADMIN_USER="admin", ADMIN_PASSWORD=PASSWORD,
+                      GEMINI_API_KEY="", GEMINI_PUBLIC_WEB_ENABLED="0")
+    with TemporaryDirectory(prefix="berja-e2e-settings-") as settings:
+        os.environ["BERJA_SETTINGS_DIR"] = settings
+        migrate()
+        migrate()
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=18347, log_level="error"))
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        try:
+            for _ in range(100):
+                if server.started:
+                    break
+                time.sleep(.1)
+            assert server.started
+            with sync_playwright() as p:
+                browser = p.chromium.launch(
+                    **({"executable_path": os.environ["BERJA_CHROMIUM"]} if os.getenv("BERJA_CHROMIUM") else {}),
+                    args=["--no-sandbox", "--disable-dev-shm-usage"])
+                try:
+                    page = browser.new_page(viewport={"width": 1440, "height": 900})
+                    page.set_default_timeout(8000)
+                    errors = []
+                    page.on("pageerror", lambda e: errors.append(str(e)))
+                    scenario(page, "http://127.0.0.1:18347")
+                    assert not errors, errors
+                    check("no uncaught browser JavaScript errors")
+                finally:
+                    browser.close()
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
+    print("BROWSER E2E PASS")
+
+
+if __name__ == "__main__":
+    main()
