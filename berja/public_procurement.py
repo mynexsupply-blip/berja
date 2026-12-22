@@ -25,6 +25,11 @@ LABELS["E-Birja"] = "ebirja"  # Earlier exact label, retained for compatibility.
 LISTS = {**{"/manba/"+k:v[0] for k,v in ORIGINS.items() if k not in {"ebirja","shaffof"}},
          "/soha/uskunalar":"Оборудование", "/soha/transport":"Транспорт",
          "/soha/materiallar":"Материалы", "/soha/energetika":"Энергетика"}
+# Fixed origin-specific channels, not additional providers or guessed endpoints.
+ORIGIN_CHANNELS = {
+    "tenderinfo_xarid": ("https://xarid.uzex.uz", "uzex-auksion"),
+    "tenderinfo_ebirja": ("https://tender-xarid.ebirja.uz/tender", "ebirja"),
+}
 MAX_DETAILS = 12
 MAX_CARDS = 300
 MAX_SECONDS = 240
@@ -115,7 +120,7 @@ def parse_tenderinfo_list(raw,path,report):
             invalid(report,"NO_ID" if not m else "NO_TITLE" if not title else "UNKNOWN_ORIGIN")
             continue
         rows.append(dict(external_id=m[1],title=title,url=TI+a["href"],buyer=txt(who[0],500) if len(who)>1 else "",
-                         origin_name=label,notice_type="TenderInfo — "+label,notice_status="",track=True))
+                         origin_name=ORIGINS[key][0],notice_type="TenderInfo — "+ORIGINS[key][0],notice_status="",track=True))
     return total,len(cards),rows
 
 
@@ -129,9 +134,9 @@ def parse_tenderinfo_detail(raw,row):
         dd=dt.find_next_sibling("dd")
         if dd:
             data[txt(dt)]=txt(dd)
-    if data.get("Lot raqami")!=row["external_id"] or data.get("Platforma")!=row["origin_name"]:
+    kind=LABELS.get(row["origin_name"])
+    if not kind or data.get("Lot raqami")!=row["external_id"] or LABELS.get(data.get("Platforma"))!=kind:
         raise problem("ORIGIN_MISMATCH","Номер или площадка не совпадают с карточкой.")
-    kind=LABELS[row["origin_name"]]
     a=main.select_one(".cta-row a.btn-ghost[href]")
     link=safe_link(a["href"] if a else "",ORIGINS[kind][1])
     if link and kind=="ebirja" and urlsplit(link).hostname=="ebirja.uz":
@@ -154,14 +159,23 @@ def parse_tenderinfo_detail(raw,row):
                 deadline_on=deadline,deadline_local_time=deadline_time)
 
 
-def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambda row:0,previous=None):
+def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambda row:0,previous=None,origin=None):
+    if origin is not None and origin not in {v[1] for v in ORIGIN_CHANNELS.values()}:
+        raise problem("UNKNOWN_ORIGIN_CHANNEL","Неизвестный канал TenderInfo.")
+    lists=LISTS if origin is None else {
+        path:label for path,label in LISTS.items()
+        if path.startswith("/soha/") or path=="/manba/"+origin
+    }
+    if origin is not None:
+        report["tenderinfo_origin"]=ORIGINS[origin][0]
+        report["data_provider"]="TenderInfo"
     r=PublicReader(TI,reader or fetch,check_active)
     previous=previous or {}
     result={}
     conflicts=set()
-    stats=report["lists"]={label:{"status":"pending"} for label in LISTS.values()}
+    stats=report["lists"]={label:{"status":"pending"} for label in lists.values()}
     blocked=False
-    for path,label in LISTS.items():
+    for path,label in lists.items():
         url=TI+path
         try:
             total,count,rows=parse_tenderinfo_list(r.get(url,("text/html","application/xhtml+xml")),path,report)
@@ -169,7 +183,7 @@ def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambd
             if exc.code=="SEARCH_DISABLED":raise
             stats[label]={"status":"error","code":exc.code}
             event(report,exc,url)
-            if exc.http_status in (401,403,429,503) or exc.code=="TIME_LIMIT":
+            if exc.http_status in (401,403,429,503) or exc.code in {"TIME_LIMIT","ROBOTS_BLOCKED","ROBOTS_FORMAT"}:
                 blocked=True
                 break
             continue
@@ -179,6 +193,8 @@ def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambd
             event(report,problem("PAGE_LIMIT","В открытом списке показана только часть лотов.",
                                  "Полный реестр не гарантирован."),url,severity="warning")
         for row in rows:
+            if origin is not None and LABELS.get(row["origin_name"])!=origin:
+                report["excluded"]+=1
             ident=row["external_id"]
             if ident in conflicts:continue
             old=result.get(ident)
@@ -191,6 +207,8 @@ def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambd
             result[ident]=row
     if not report["pages"]:
         raise problem("TENDERINFO_EMPTY","Не удалось прочитать ни одного списка TenderInfo.")
+    if origin is not None:
+        result={ident:row for ident,row in result.items() if LABELS.get(row["origin_name"])==origin}
     report["partial"]=True
     report["unique_cards"]=len(result)
     report["details_limit"]=MAX_DETAILS
@@ -209,7 +227,7 @@ def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambd
             except DiagnosticProblem as exc:
                 if exc.code=="SEARCH_DISABLED":raise
                 event(report,exc,row["url"])
-                if exc.http_status in (401,403,429,503) or exc.code=="TIME_LIMIT":
+                if exc.http_status in (401,403,429,503) or exc.code in {"TIME_LIMIT","ROBOTS_BLOCKED","ROBOTS_FORMAT"}:
                     break
     report["details_available"]=sum(bool(row.get("origin_url") or previous.get(row["external_id"])) for row in result.values())
     event(report,problem("AGGREGATOR_LIMITED","Данные агрегатора: открытые списки и ограниченное число подробных карточек.",

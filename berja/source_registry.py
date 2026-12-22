@@ -1,13 +1,13 @@
 """Integration readiness is distinct from enabled switches and actual run results."""
 CHECKED_ON = "2026-12-22"
 PROFILES = {
-    "https://xarid.uzex.uz": ("access_issue","При проверке 22.12.2026: HTTP 503 для robots.txt, API торгов HTTP 403. Часть аукционов через TenderInfo."),
+    "https://xarid.uzex.uz": ("limited","Отдельный ограниченный канал аукционов через TenderInfo; прямой доступ не подтверждён. Карточки общие с TenderInfo, без повторов."),
     "https://etender.uzex.uz": ("ready","Прямой публичный интерфейс Etender: тендеры и отборы. Проверен без токена. Ограниченная проверка подробностей; нужна приёмка с VPS."),
     "https://xt-xarid.uz": ("ready","Публичные списки Hayot: 5 видов процедур, ограниченная глубина. Статусы проверяются на площадке."),
     "https://tender.mc.uz": ("needs_channel","robots.txt перенаправляет запрос; прямой канал не подтверждён."),
     "https://xarid.mf.uz": ("access_issue","При проверке robots.txt: HTTP 503."),
     "https://cooperation.uz": ("access_issue","При проверке robots.txt: HTTP 503."),
-    "https://tender-xarid.ebirja.uz/tender": ("access_issue","При проверке robots.txt: HTTP 503. Косвенный ограниченный сбор через TenderInfo: карточки E-Birja из тематических списков. Прямого адаптера пока нет."),
+    "https://tender-xarid.ebirja.uz/tender": ("limited","Отдельный ограниченный канал E-Birja через тематические списки TenderInfo. Прямой доступ не подтверждён; карточки общие с TenderInfo."),
     "https://ekoplatforma.uz": ("access_issue","При проверке robots.txt: HTTP 503."),
     "https://agro.uzex.uz": ("access_issue","При проверке robots.txt: HTTP 503."),
     "https://farma.xarid.uz": ("access_issue","При проверке robots.txt: HTTP 503."),

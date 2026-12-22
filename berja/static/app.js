@@ -349,6 +349,7 @@ function tenderJobInfo(j){
    for(const entry of r.invalid_rows)invalid.append(el("small","Строка "+entry.row+": "+(reasons[entry.reason]||entry.reason),"muted"));
    box.append(invalid)
  }
+ if(r.tenderinfo_origin)box.append(el("small","Канал TenderInfo: "+r.tenderinfo_origin,"muted"));
  if(r.lists){
    const listInfo=add(el("details"),el("summary","Списки TenderInfo"));
    for(const [name,info] of Object.entries(r.lists))listInfo.append(el("small",name+": "+(info.status==="error"?info.code:info.status==="pending"?"Не прочитан":"Видно "+info.received+" из "+info.total),"muted"));
@@ -430,7 +431,7 @@ async function tenderView(token){
  platforms.id="tender-platforms";
  const platformMetrics=add(el("div",null,"result-metrics platform-metrics"),resultMetric("Реестр площадок",sources.length),resultMetric("Адаптеры готовы",ready.length),resultMetric("Ожидают подключения",sources.length-ready.length),resultMetric("Поиск включён",selected.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length));
  platforms.insertBefore(platformMetrics,platforms.lastChild);
- platforms.insertBefore(el("p","Только согласованные площадки Узбекистана (World Bank — с фильтром Uzbekistan). Готовность адаптера не означает успешный сбор на VPS. Проверка доступности: 22.12.2026, внешняя среда. TenderInfo — отдельный агрегатор, его переключатель не выключается вместе с исходными площадками.","muted"),platforms.lastChild);
+ platforms.insertBefore(el("p","Только согласованные площадки Узбекистана (World Bank — с фильтром Uzbekistan). Готовность адаптера не означает успешный сбор на VPS. Проверка доступности: 22.12.2026, внешняя среда. Xarid и E-Birja получают часть лотов через TenderInfo. У них отдельные переключатели и задания, но общие карточки (счётчики площадок могут пересекаться). В общем списке они не дублируются; при включённом TenderInfo его карточки видны независимо от переключателей этих двух площадок.","muted"),platforms.lastChild);
  const search=el("input");search.type="search";search.placeholder="Название, позиция, заказчик или номер";search.value=query;
  const select=(options,value,label)=>{
    const n=el("select");n.setAttribute("aria-label",label);

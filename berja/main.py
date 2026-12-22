@@ -210,7 +210,7 @@ def dictionary_preview(data:TenderPreview):
 def tender_sources():
     from berja.source_registry import source_profile
     with db() as conn:
-        rows=conn.execute("""SELECT s.*, (SELECT count(*) FROM tenders t WHERE t.source_id=s.id) AS tender_count,
+        rows=conn.execute("""SELECT s.*, (SELECT count(*) FROM tender_source_memberships m WHERE m.source_id=s.id) AS tender_count,
             j.id AS job_id,j.status AS job_status,j.finished_at,j.error,j.report
             FROM tender_sources s LEFT JOIN LATERAL (
               SELECT * FROM tender_jobs WHERE source_id=s.id ORDER BY id DESC LIMIT 1
@@ -333,18 +333,22 @@ def tender_upsert(data:TenderInput,request:Request):
         return row
 
 @app.get('/api/tenders')
-def tender_list(offset:int=Query(0,ge=0),scope:Literal['all','open','deadline']='all',q:str=Query('',max_length=200),include_disabled:bool=False):
+def tender_list(offset:int=Query(0,ge=0),scope:Literal['all','open','deadline']='all',q:str=Query('',max_length=200),include_disabled:bool=False,source_id:int|None=Query(None,gt=0)):
     from berja.search_dictionary import vocabulary,Matcher
     pattern='%'+q.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
     with db() as conn:
         rows=conn.execute("""SELECT t.*,s.name AS source FROM tenders t JOIN tender_sources s ON s.id=t.source_id
-            WHERE s.in_scope AND (%s OR s.search_enabled) AND (%s='all'
+            WHERE s.in_scope AND EXISTS (
+                SELECT 1 FROM tender_source_memberships m JOIN tender_sources visible ON visible.id=m.source_id
+                WHERE m.tender_id=t.id AND visible.in_scope AND (%s OR visible.search_enabled)
+                AND (%s::bigint IS NULL OR m.source_id=%s))
+            AND (%s='all'
                 OR (%s='deadline' AND lower(t.notice_status) IN ('','published','revised') AND t.deadline_on >= (now() AT TIME ZONE 'Asia/Tashkent')::date)
                 OR (%s='open' AND lower(t.notice_status) IN ('published','revised')
                     AND t.deadline_on >= (now() AT TIME ZONE 'Asia/Tashkent')::date))
             AND (t.title ILIKE %s OR t.description ILIKE %s OR t.buyer ILIKE %s OR t.reference_no ILIKE %s OR t.external_id ILIKE %s)
             ORDER BY t.published_on DESC NULLS LAST,t.updated_at DESC,t.id DESC LIMIT 100 OFFSET %s""",
-            (include_disabled,scope,scope,scope,pattern,pattern,pattern,pattern,pattern,offset)).fetchall()
+            (include_disabled,source_id,source_id,scope,scope,scope,pattern,pattern,pattern,pattern,pattern,offset)).fetchall()
         terms=vocabulary(conn)
     matcher=Matcher(terms)
     for row in rows:

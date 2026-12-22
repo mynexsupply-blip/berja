@@ -141,3 +141,123 @@ def test_public_sources_api_worker_and_preserve_details(monkeypatch):
         with db() as conn:
             conn.execute("DELETE FROM tender_jobs WHERE source_id=%s",(sid,))
             conn.execute("DELETE FROM tenders WHERE source_id=%s",(sid,))
+
+
+@pytest.mark.parametrize("origin",["uzex-auksion","ebirja"])
+def test_targeted_tenderinfo_channel_reads_only_selected_origin(monkeypatch,origin):
+    monkeypatch.setattr(pp.time,"sleep",lambda _:None)
+    x=pp.ORIGINS["uzex-auksion"][0]
+    e=pp.ORIGINS["ebirja"][0]
+    calls=[]
+    def read(url,types):
+        calls.append(url)
+        path=url.removeprefix(pp.TI)
+        if path=="/robots.txt":return b"User-agent: *\nAllow: /"
+        if path=="/manba/uzex-auksion":return listing(card("99011",x))
+        if path.startswith("/soha/"):return listing(card("99011",x),card("99012","E-Birja"),card("99013",LABEL))
+        if path=="/lot/99011":return detail("99011",label=x,url="https://xarid.uzex.uz/auction/detail/123")
+        if path=="/lot/99012":return detail("99012",label="E-Birja",url="https://ebirja.uz/uz/tender/123")
+        pytest.fail("Unexpected request: "+url)
+    report=tc.new_report()
+    rows=pp.collect_tenderinfo(report,reader=read,origin=origin)
+    assert len(rows)==1 and rows[0]["origin_name"]==pp.ORIGINS[origin][0]
+    assert rows[0]["notice_status"]=="" and rows[0]["origin_url"]
+    assert report["tenderinfo_origin"]==pp.ORIGINS[origin][0] and report["partial"]
+    assert report["excluded"]==8 and report["details_fetched"]==1
+    assert all(u.startswith(pp.TI+"/") for u in calls)
+    assert sum("/lot/" in u for u in calls)==1
+    assert (pp.TI+"/manba/uzex-auksion" in calls)==(origin=="uzex-auksion")
+    assert not any("/manba/ebirja" in u for u in calls)
+
+
+def test_targeted_tenderinfo_channel_rejects_conflicting_id_and_unknown_origin(monkeypatch):
+    monkeypatch.setattr(pp.time,"sleep",lambda _:None)
+    def read(url,types):
+        if url.endswith("robots.txt"):return b"User-agent: *\nAllow: /"
+        return listing(card("99011",pp.ORIGINS["ebirja"][0]),card("99011",LABEL))
+    report=tc.new_report()
+    assert pp.collect_tenderinfo(report,reader=read,origin="ebirja")==[]
+    assert report["invalid_reasons"]["DUPLICATE_CONFLICT"]==1
+    with pytest.raises(DiagnosticProblem,match="Неизвестный"):
+        pp.collect_tenderinfo(tc.new_report(),reader=lambda *a:pytest.fail("network"),origin="unknown")
+
+
+@pytest.mark.skipif(os.getenv("BERJA_TEST_DB")!="1",reason="disposable DB required")
+def test_targeted_channels_share_cards_visibility_and_feedback(monkeypatch):
+    from berja.db import db
+    from berja.migrate import migrate
+    from berja.main import app
+    from fastapi.testclient import TestClient
+    migrate()
+    monkeypatch.setenv("ADMIN_PASSWORD","test-only-origin-channels-password-123")
+    client=TestClient(app,headers={"X-Berja-Request":"1"})
+    client.auth=("admin","test-only-origin-channels-password-123")
+    sources={s["adapter"]:s for s in client.get("/api/tender-sources").json() if s["adapter"]}
+    ti,xarid,ebirja=(sources[k] for k in ("tenderinfo_public","tenderinfo_xarid","tenderinfo_ebirja"))
+    assert not xarid["enabled"] and not ebirja["enabled"]
+    assert xarid["integration_state"]==ebirja["integration_state"]=="limited"
+    x=pp.ORIGINS["uzex-auksion"][0]
+    e=pp.ORIGINS["ebirja"][0]
+    xid,eid="990000000011","990000000012"
+    q="Synthetic origin-channel DTH compressor"
+    monkeypatch.setattr(pp.time,"sleep",lambda _:None)
+    monkeypatch.setattr(pp,"LISTS",{"/manba/uzex-auksion":x,"/soha/uskunalar":"Оборудование"})
+    def read(url,types):
+        if url.endswith("/robots.txt"):return b"User-agent: *\nAllow: /"
+        if url.endswith("/manba/uzex-auksion"):return listing(card(xid,x,title=q))
+        if url.endswith("/soha/uskunalar"):return listing(card(xid,x,title=q),card(eid,e,title=q))
+        deadline=(tc.today_uz()+timedelta(days=10)).strftime("%d.%m.%Y")+" 23:59"
+        if url.endswith("/lot/"+xid):return detail(xid,label=x,url="https://xarid.uzex.uz/auction/detail/123",deadline=deadline)
+        if url.endswith("/lot/"+eid):return detail(eid,label=e,url="https://ebirja.uz/uz/tender/456",deadline=deadline)
+        pytest.fail("Unexpected request: "+url)
+    monkeypatch.setattr(pp,"fetch",read)
+    def switch(s,enabled):
+        assert client.put(f"/api/tender-sources/{s['id']}/search",json={"enabled":enabled}).status_code==200
+    def run(s):
+        assert client.post(f"/api/tender-sources/{s['id']}/run").status_code==201
+        assert tc.run_once()
+        job=client.get("/api/tender-jobs").json()[0]
+        assert job["source_id"]==s["id"] and job["status"]=="partial"
+        return job["report"]
+    def rows(source=None,**extra):
+        params={"q":q,"priority":"all",**extra}
+        if source:params["source_id"]=source["id"]
+        return client.get("/api/tenders/ranked",params=params).json()["rows"]
+    try:
+        switch(ti,False)
+        switch(xarid,True)
+        switch(ebirja,True)
+        assert run(xarid)["inserted"]==1
+        xr=rows(xarid)
+        assert len(xr)==1 and xr[0]["source_id"]==ti["id"] and xr[0]["origin_name"]==x
+        assert len(rows())==1 and not rows(ti) and not rows(ebirja)
+        tid=xr[0]["id"]
+        assert client.put(f"/api/tenders/{tid}/feedback",json={"decision":"suitable"}).status_code==200
+        assert run(ebirja)["inserted"]==1 and len(rows())==2 and len(rows(ebirja))==1
+        assert run(xarid)["inserted"]==0
+        switch(ti,True)
+        assert run(ti)["inserted"]==0
+        assert len(rows(ti))==len(rows())==2
+        assert rows(xarid)[0]["id"]==tid and rows(xarid)[0]["feedback"]=="suitable"
+        assert len(client.get("/api/tenders",params={"q":q}).json())==2
+        assert len(client.get("/api/tenders",params={"q":q,"source_id":xarid["id"]}).json())==1
+        assert not rows(xarid,scope="open") and len(rows(xarid,scope="deadline"))==1
+        counts={s["id"]:s["tender_count"] for s in client.get("/api/tender-sources").json()}
+        assert counts[xarid["id"]]>=1 and counts[ebirja["id"]]>=1
+        switch(xarid,False)
+        assert not rows(xarid) and len(rows())==2 and len(rows(xarid,include_disabled=True))==1
+        switch(ti,False)
+        assert len(rows())==1 and rows()[0]["origin_name"]==e
+        switch(ebirja,False)
+        assert not rows() and len(rows(include_disabled=True))==2
+        with db() as conn:
+            saved=conn.execute("SELECT source_id,external_id FROM tenders WHERE external_id=ANY(%s)",([xid,eid],)).fetchall()
+            assert len(saved)==2 and all(r["source_id"]==ti["id"] for r in saved)
+    finally:
+        for s in (ti,xarid,ebirja):switch(s,False)
+        with db() as conn:
+            conn.execute("DELETE FROM tender_jobs WHERE source_id=ANY(%s)",([ti["id"],xarid["id"],ebirja["id"]],))
+            conn.execute("DELETE FROM tenders WHERE external_id=ANY(%s) AND source_id=%s",([xid,eid],ti["id"]))
+            for s in (ti,xarid,ebirja):
+                conn.execute("UPDATE tender_sources SET search_enabled=%s,enabled=%s,next_run_at=%s WHERE id=%s",
+                             (s["search_enabled"],s["enabled"],s["next_run_at"],s["id"]))

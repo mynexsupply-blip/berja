@@ -19,7 +19,7 @@ FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_nam
 PAGE_SIZE = 1000
 MAX_PAGES = 20
 MAX_SECONDS = 240
-ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public"}
+ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja"}
 ACTIVE_STATUSES = {"published", "revised"}
 NOTICE_TYPES = {"invitation for bids", "request for bids", "request for quotations",
                 "request for expression of interest", "request for expressions of interest",
@@ -256,6 +256,7 @@ def run_once():
         return False
     report = new_report()
     source=None
+    storage_source_id=job["source_id"]
     try:
         with db() as conn:
             source = conn.execute("SELECT * FROM tender_sources WHERE id=%s AND in_scope",(job["source_id"],)).fetchone()
@@ -298,24 +299,41 @@ def run_once():
             def score(row):
                 return max((h["weight"] for h in matcher.match(row["title"])),default=0)
             data=collect_tanlo(report,check_active=check_active,score=score,previous=previous)
-        elif source["adapter"]=="tenderinfo_public":
-            from berja.public_procurement import collect_tenderinfo
+        elif source["adapter"] in {"tenderinfo_public","tenderinfo_xarid","tenderinfo_ebirja"}:
+            from berja.public_procurement import collect_tenderinfo, ORIGIN_CHANNELS, TI
             from berja.search_dictionary import Matcher,vocabulary
             with db() as conn:
+                target=ORIGIN_CHANNELS.get(source["adapter"])
+                if target:
+                    if source["url"]!=target[0]:
+                        raise problem("ORIGIN_MISMATCH","Канал не соответствует утверждённой площадке.")
+                    canonical=conn.execute("SELECT id FROM tender_sources WHERE url=%s AND in_scope AND adapter='tenderinfo_public'",(TI,)).fetchone()
+                    if not canonical:
+                        raise problem("NO_ADAPTER","Канонический источник TenderInfo недоступен.")
+                    storage_source_id=canonical["id"]
                 matcher=Matcher(vocabulary(conn))
                 previous={r["external_id"]:r["origin_checked_at"] for r in conn.execute(
                     "SELECT external_id,origin_checked_at FROM tenders WHERE source_id=%s AND origin_url<>''",
-                    (job["source_id"],)).fetchall()}
+                    (storage_source_id,)).fetchall()}
             def score(row):
                 return max((h["weight"] for h in matcher.match(row["title"])),default=0)
-            data=collect_tenderinfo(report,check_active=check_active,score=score,previous=previous)
+            data=collect_tenderinfo(report,check_active=check_active,score=score,previous=previous,
+                                    origin=target[1] if target else None)
         with db() as conn:
+            # Serialize writes to the shared TenderInfo store even when
+            # separate origin jobs run concurrently. The canonical switch
+            # can be off: the targeted job owns its independent permission.
+            if storage_source_id!=job["source_id"]:
+                canonical=conn.execute("SELECT in_scope,adapter FROM tender_sources WHERE id=%s FOR UPDATE",
+                                       (storage_source_id,)).fetchone()
+                if not canonical or not canonical["in_scope"] or canonical["adapter"]!="tenderinfo_public":
+                    raise problem("NO_ADAPTER","Канонический источник TenderInfo недоступен.")
             # Lock source before job, in the same order as the master switch.
             current=conn.execute("SELECT in_scope,search_enabled FROM tender_sources WHERE id=%s FOR UPDATE",(job["source_id"],)).fetchone()
             locked=conn.execute("SELECT status FROM tender_jobs WHERE id=%s FOR UPDATE",(job["id"],)).fetchone()
             if not current or not current["in_scope"] or not current["search_enabled"] or locked["status"] != "processing":
                 return True
-            persist(conn,job["source_id"],data,report)
+            persist(conn,storage_source_id,data,report)
             conn.execute("UPDATE tender_jobs SET status=%s,report=%s,finished_at=now() WHERE id=%s",
                          ("partial" if report["partial"] else "complete",jsonb(report),job["id"]))
     except Exception as exc:
