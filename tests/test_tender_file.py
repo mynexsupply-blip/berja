@@ -88,8 +88,12 @@ def test_file_import_api(monkeypatch):
         result=upload(csvfile(revised)).json()
         assert result["report"]["conflicts"]==1 and result["status"]=="failed"
         assert client.get("/api/tenders/ranked",params={"source_id":sid,"priority":"all"}).json()["rows"][0]["title"]==r[1]
+        # Xarid now has the independent TenderInfo channel, so a run can
+        # be queued, but the manual import still cannot overwrite collector data.
+        assert client.post(ep+"/run",json={}).status_code==201
         assert client.post(ep+"/run",json={}).status_code==409
         assert client.put(ep+"/search",json={"enabled":False}).status_code==200
+        assert client.post(ep+"/run",json={}).status_code==409
         assert client.get("/api/tenders/ranked",params={"source_id":sid,"priority":"all"}).json()["total"]==0
         assert client.get("/api/tenders/ranked",params={"source_id":sid,"priority":"all","include_disabled":True}).json()["total"]==1
     finally:
@@ -97,3 +101,18 @@ def test_file_import_api(monkeypatch):
             conn.execute("DELETE FROM tender_jobs WHERE source_id=%s",(sid,))
             conn.execute("DELETE FROM tenders WHERE source_id=%s",(sid,))
             conn.execute("UPDATE tender_sources SET search_enabled=%s WHERE id=%s",(src["search_enabled"],sid))
+
+
+@pytest.mark.parametrize("source,url",[
+    ("https://tender.mc.uz","https://shaffofxarid.uz/tender/tenders/123"),
+    ("https://cooperation.uz","https://new.cooperation.uz/example/123"),
+])
+def test_confirmed_successor_urls_are_accepted_for_manual_import_only(source,url):
+    from berja.source_registry import APPROVED_SOURCE_URLS
+    assert source in APPROVED_SOURCE_URLS and len(APPROVED_SOURCE_URLS)==17
+    records,report=parse_file("manual.csv",csvfile(row(url=url)),source)
+    assert len(records)==1 and report["invalid"]==0
+    for bad in (url.replace("https://","https://evil.test@"),url+"?token=secret",
+                "https://unapproved.invalid/lot/1"):
+        records,report=parse_file("manual.csv",csvfile(row(url=bad)),source)
+        assert not records and report["invalid_reasons"]=={"BAD_SOURCE_URL":1}

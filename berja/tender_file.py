@@ -46,6 +46,12 @@ def source_link(value, source_url):
             allowed.add("www."+host)
         if host=="xarid.uzex.uz":
             allowed.add("new-xarid.uzex.uz")
+        # Announced successors of two existing sources. No new source is
+        # registered, and manual import never requests the URL.
+        from berja.source_registry import OFFICIAL_SUCCESSORS
+        successor=OFFICIAL_SUCCESSORS.get(source_url)
+        if successor:
+            allowed.add(urlsplit(successor).hostname)
         # Do not store signed download links, credentials or tokens from files.
         sensitive={"token","access_token","api_key","apikey","key","signature","password","auth","session","sig","x-amz-signature"}
         if (u.hostname not in allowed or not (u.path.strip("/") or u.query)

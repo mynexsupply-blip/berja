@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 import pytest
-from berja.source_registry import APPROVED_SOURCE_URLS
+from berja.source_registry import APPROVED_SOURCE_URLS, OFFICIAL_SUCCESSORS
 from berja.tender_collection import ADAPTERS
 
 EXPECTED = {
@@ -20,7 +20,9 @@ EXPECTED = {
 
 def test_exact_scope_is_consistent():
     assert APPROVED_SOURCE_URLS == EXPECTED
-    assert ADAPTERS == {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja"}
+    assert set(OFFICIAL_SUCCESSORS) == {"https://tender.mc.uz", "https://cooperation.uz"}
+    assert not set(OFFICIAL_SUCCESSORS.values()) & APPROVED_SOURCE_URLS
+    assert ADAPTERS == {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja", "tenderinfo_mc"}
     migration = (Path(__file__).resolve().parents[1] / "migrations/015_uzbekistan_only.sql").read_text()
     assert set(re.findall(r"'(https://[^']+)'", migration)) == EXPECTED
 

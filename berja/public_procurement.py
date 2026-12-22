@@ -18,17 +18,26 @@ ORIGINS = {
     "xt-auksion": ("XT-Xarid (Hayot Birja) — Auksion", {"xt-xarid.uz"}),
     "xt-tender": ("XT-Xarid (Hayot Birja) — Tender", {"xt-xarid.uz"}),
     "ebirja": ("E-Birja — Toşkent tovar-xomaşyo birjasi", {"tender-xarid.ebirja.uz", "ebirja.uz"}),
-    "shaffof": ("Şaffof Quriliş", {"tender.mc.uz", "shaffofxarid.uz"}),
+    "shaffof": ("Quriliş vazirligi — shaffofxarid.uz", {"tender.mc.uz", "shaffofxarid.uz"}),
 }
 LABELS = {v[0]: k for k,v in ORIGINS.items()}
-LABELS["E-Birja"] = "ebirja"  # Earlier exact label, retained for compatibility.
-LISTS = {**{"/manba/"+k:v[0] for k,v in ORIGINS.items() if k not in {"ebirja","shaffof"}},
+# Earlier exact labels, retained for canonicalization of existing cards.
+LABELS.update({"E-Birja":"ebirja", "Şaffof Quriliş":"shaffof"})
+# Use the actual published navigation, not a guessed URL from an internal key.
+MANBA_ORIGINS = {
+    **{"/manba/"+k:k for k in ORIGINS if k not in {"ebirja","shaffof"}},
+    "/manba/tender-mc":"shaffof",
+    "/manba/e-birja":"ebirja",
+}
+LISTS = {**{path:ORIGINS[key][0] for path,key in MANBA_ORIGINS.items()},
          "/soha/uskunalar":"Оборудование", "/soha/transport":"Транспорт",
-         "/soha/materiallar":"Материалы", "/soha/energetika":"Энергетика"}
+         "/soha/materiallar":"Материалы", "/soha/energetika":"Энергетика",
+         "/soha/qurilish":"Строительство и ремонт"}
 # Fixed origin-specific channels, not additional providers or guessed endpoints.
 ORIGIN_CHANNELS = {
     "tenderinfo_xarid": ("https://xarid.uzex.uz", "uzex-auksion"),
     "tenderinfo_ebirja": ("https://tender-xarid.ebirja.uz/tender", "ebirja"),
+    "tenderinfo_mc": ("https://tender.mc.uz", "shaffof"),
 }
 MAX_DETAILS = 12
 MAX_CARDS = 300
@@ -95,6 +104,9 @@ def txt(node,limit=1000):
 
 
 def parse_tenderinfo_list(raw,path,report):
+    expected=MANBA_ORIGINS.get(path)
+    if path.startswith("/manba/") and expected is None:
+        raise problem("TENDERINFO_PATH","Неизвестный раздел оператора TenderInfo.")
     main=BeautifulSoup(raw,"html.parser").select_one("main#main")
     if not main:
         raise problem("TENDERINFO_FORMAT","Не найдена ожидаемая структура списка TenderInfo.")
@@ -115,7 +127,6 @@ def parse_tenderinfo_list(raw,path,report):
         who=c.select(".who > span")
         label=txt(who[-1]) if who else ""
         key=LABELS.get(label)
-        expected=path.removeprefix("/manba/") if path.startswith("/manba/") else ""
         if not m or not title or not key or expected and expected!=key:
             invalid(report,"NO_ID" if not m else "NO_TITLE" if not title else "UNKNOWN_ORIGIN")
             continue
@@ -144,6 +155,13 @@ def parse_tenderinfo_detail(raw,row):
         # observed public lot routes are accepted; never request them here.
         if not re.fullmatch(r"/uz/(?:tender|auction)/[0-9]{1,25}",urlsplit(link).path) or urlsplit(link).fragment:
             link=""
+    if link and kind=="shaffof":
+        u=urlsplit(link)
+        # The published detail links use these two verified lot routes.
+        route=(r"/tender-list/tender/[0-9]{1,25}/view" if u.hostname=="tender.mc.uz"
+               else r"/tender/tenders/[0-9]{1,25}")
+        if not re.fullmatch(route,u.path) or u.fragment:
+            link=""
     if not link:
         raise problem("BAD_SOURCE_URL","Не найдена допустимая ссылка на исходную площадку.")
     deadline=None
@@ -164,7 +182,7 @@ def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambd
         raise problem("UNKNOWN_ORIGIN_CHANNEL","Неизвестный канал TenderInfo.")
     lists=LISTS if origin is None else {
         path:label for path,label in LISTS.items()
-        if path.startswith("/soha/") or path=="/manba/"+origin
+        if path.startswith("/soha/") or MANBA_ORIGINS.get(path)==origin
     }
     if origin is not None:
         report["tenderinfo_origin"]=ORIGINS[origin][0]

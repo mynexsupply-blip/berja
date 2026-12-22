@@ -19,7 +19,7 @@ FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_nam
 PAGE_SIZE = 1000
 MAX_PAGES = 20
 MAX_SECONDS = 240
-ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja"}
+ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja", "tenderinfo_mc"}
 ACTIVE_STATUSES = {"published", "revised"}
 NOTICE_TYPES = {"invitation for bids", "request for bids", "request for quotations",
                 "request for expression of interest", "request for expressions of interest",
@@ -299,7 +299,7 @@ def run_once():
             def score(row):
                 return max((h["weight"] for h in matcher.match(row["title"])),default=0)
             data=collect_tanlo(report,check_active=check_active,score=score,previous=previous)
-        elif source["adapter"] in {"tenderinfo_public","tenderinfo_xarid","tenderinfo_ebirja"}:
+        elif source["adapter"] in {"tenderinfo_public","tenderinfo_xarid","tenderinfo_ebirja","tenderinfo_mc"}:
             from berja.public_procurement import collect_tenderinfo, ORIGIN_CHANNELS, TI
             from berja.search_dictionary import Matcher,vocabulary
             with db() as conn:
