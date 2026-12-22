@@ -331,6 +331,25 @@ def scenario(page, url):
     expect(wb.get_by_role("button", name="Каждые 24 часа")).to_be_visible()
     assert not next(s for s in api("tender-sources") if s["id"] == source["id"])["enabled"]
     check("World Bank fixture transport, collection, exact match, no duplicates, cancellation, auto schedule, HTTP error")
+    switch=page.get_by_role("switch",name="Поиск: World Bank",exact=True)
+    expect(switch).to_have_attribute("aria-checked","true")
+    with page.expect_response(lambda r: r.url.endswith(
+            f"/api/tender-sources/{source['id']}/search") and r.request.method=="PUT") as disabled:
+        switch.click()
+    assert disabled.value.ok
+    expect(switch).to_have_attribute("aria-checked","false")
+    expect(wb.get_by_role("button",name="Собрать сейчас")).to_be_disabled()
+    expect(lot).to_have_count(0)
+    page.get_by_label("Показать сохранённые закупки выключенных площадок").check()
+    expect(lot).to_be_visible()
+    with page.expect_response(lambda r: r.url.endswith(
+            f"/api/tender-sources/{source['id']}/search") and r.request.method=="PUT") as enabled:
+        switch.click()
+    assert enabled.value.ok
+    expect(switch).to_have_attribute("aria-checked","true")
+    expect(wb.get_by_role("button",name="Собрать сейчас")).to_be_enabled()
+    check("per-source master switch, disabled collection, archived results preserved")
+
 
 
 def main():

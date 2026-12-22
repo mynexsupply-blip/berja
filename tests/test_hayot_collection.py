@@ -1,0 +1,122 @@
+from datetime import date,timedelta
+import os
+from unittest.mock import patch
+import pytest
+from berja import hayot_collection as hc
+from berja import tender_collection as tc
+from berja.diagnostics import DiagnosticProblem
+
+def listing(*, ident="100001", title="Synthetic compressor", deadline="31.12.2026", next_page=False, section="tender"):
+    return f"""<main><section><article class="procedure-card"><header>
+    <h2><a href="https://xt-xarid.uz/procedure/{ident}/core">{title}</a></h2>
+    <p><span>Опубликовано: 20.12.2026</span><span>Дедлайн: <strong>{deadline}</strong></span></p></header>
+    <p>Заказчик: <strong>Synthetic buyer</strong></p><p>Регион: Uzbekistan</p>
+    <div class="goods"><p>Объекты закупки (3):</p><ul><li>Hydraulic pump TEST-123</li><li>...и ещё 2 позиции</li></ul></div>
+    </article></section>{f'<nav class="pager"><a href="/procedure/{section}?page=2">Следующая страница →</a></nav>' if next_page else ''}
+    </main>""".encode()
+
+def test_parse_known_schema_and_dates():
+    report=tc.new_report()
+    rows,nxt=hc.parse_listing(listing(next_page=True),"tender",1,date(2026,12,22),report)
+    assert rows[0]["deadline_on"]==date(2026,12,31)
+    assert rows[0]["published_on"]==date(2026,12,20)
+    assert rows[0]["notice_status"]==""
+    assert rows[0]["external_id"]=="100001"
+    assert "TEST-123" in rows[0]["description"]
+    assert report["truncated_positions"]==1
+    assert nxt==hc.ROOT+"/procedure/tender?page=2"
+    for raw in (b"<html>login</html>",listing().replace(b'xt-xarid.uz',b'evil.test'),
+                listing(next_page=True).replace(b'page=2',b'page=5')):
+        with pytest.raises(DiagnosticProblem): hc.parse_listing(raw,"tender",1,date(2026,12,22),tc.new_report())
+
+def test_partial_on_rate_limit():
+    calls=[]
+    def read(url,types):
+        calls.append(url)
+        if url.endswith("robots.txt"): return b"User-agent: *\nAllow: /"
+        if url.endswith("tender"): return listing()
+        raise DiagnosticProblem("Rate limited",code="HTTP_429",http_status=429)
+    report=tc.new_report()
+    with patch("berja.hayot_collection.time.sleep"):
+        rows=hc.collect_hayot(report,reader=read,now=date(2026,12,22))
+    assert len(rows)==1 and report["pages"]==1 and report["partial"]
+    assert calls[-1].endswith("/selection") and len(calls)==3
+    assert any(ev["http_status"]==429 for ev in report["events"] if "http_status" in ev)
+
+def test_robots_blocks_before_listing():
+    calls=[]
+    def read(url,types):
+        calls.append(url);return b"User-agent: *\nDisallow: /procedure/"
+    with pytest.raises(DiagnosticProblem,match="robots"):
+        hc.collect_hayot(tc.new_report(),reader=read)
+    assert calls==[hc.ROOT+"/robots.txt"]
+
+@pytest.mark.skipif(os.getenv("BERJA_TEST_DB")!="1",reason="disposable DB required")
+def test_hayot_worker_and_switch(monkeypatch):
+    from fastapi.testclient import TestClient
+    from berja.main import app
+    from berja.db import db
+    from berja.migrate import migrate
+    migrate()
+    monkeypatch.setenv("ADMIN_PASSWORD","test-only-hayot-password-123456789")
+    client=TestClient(app,headers={"X-Berja-Request":"1"})
+    client.auth=("admin","test-only-hayot-password-123456789")
+    sources=client.get("/api/tender-sources").json()
+    hayot=next(s for s in sources if s["adapter"]=="hayot_public")
+    sid=hayot["id"];ep=f"/api/tender-sources/{sid}"
+    switch=lambda enabled:client.put(ep+"/search",json={"enabled":enabled})
+    assert not hayot["search_enabled"]
+    assert client.post(ep+"/run",json={}).status_code==409
+    assert client.put(ep+"/schedule",json={"enabled":True}).status_code==409
+    assert switch(True).status_code==200
+    def read(url,types):
+        if url.endswith("robots.txt"):return b"User-agent: *\nAllow: /"
+        return listing(ident="100001" if url.endswith("tender") else "100002",
+            deadline=(tc.today_uz()+timedelta(days=10)).strftime("%d.%m.%Y"))
+    monkeypatch.setattr(hc,"fetch",read)
+    monkeypatch.setattr(hc.time,"sleep",lambda _:None)
+    try:
+        queued=client.post(ep+"/run",json={}).json()["id"]
+        assert switch(False).status_code==200
+        assert not tc.run_once()
+        assert client.get("/api/tender-jobs").json()[0]["status"]=="cancelled"
+        assert switch(True).status_code==200
+        assert client.post(ep+"/run",json={}).status_code==201
+        assert tc.run_once()
+        assert client.get("/api/tender-jobs").json()[0]["report"]["inserted"]==2
+        rows=client.get("/api/tenders?scope=deadline&q=Synthetic%20compressor").json()
+        assert len(rows)==2 and "TEST-123" in rows[0]["description"]
+        assert len(client.get("/api/tenders?q=TEST-123").json())==2
+        assert client.get("/api/tenders?scope=open&q=Synthetic%20compressor").json()==[]
+        assert client.post(ep+"/run",json={}).status_code==201
+        assert tc.run_once()
+        assert client.get("/api/tender-jobs").json()[0]["report"]["unchanged"]==2
+        # Simulate disabling the switch while an external HTTP request is in flight.
+        assert client.post(ep+"/run",json={}).status_code==201
+        def stop_during_read(url,types):
+            if url.endswith("robots.txt"):return read(url,types)
+            assert switch(False).status_code==200
+            return listing(ident="100003")
+        monkeypatch.setattr(hc,"fetch",stop_during_read)
+        assert tc.run_once()
+        assert client.get("/api/tender-jobs").json()[0]["status"]=="cancelled"
+        assert client.get("/api/tenders?q=Synthetic%20compressor").json()==[]
+        assert len(client.get("/api/tenders?q=Synthetic%20compressor&include_disabled=true").json())==2
+        assert client.post(ep+"/run",json={}).status_code==409
+        assert not tc.enqueue_due()
+        assert switch(True).status_code==200
+        assert len(client.get("/api/tenders?q=Synthetic%20compressor").json())==2
+        # Keep schedule preference but prevent scheduling while master is off.
+        assert client.put(ep+"/schedule",json={"enabled":True}).status_code==200
+        assert switch(False).json()["next_run_at"] is None
+        assert not tc.enqueue_due()
+        assert switch(True).json()["next_run_at"] is not None
+        assert tc.enqueue_due()
+        assert switch(False).status_code==200
+        assert not tc.run_once()
+        assert client.put(ep+"/schedule",json={"enabled":False}).status_code==200
+    finally:
+        switch(False)
+        with db() as conn:
+            conn.execute("DELETE FROM tender_jobs WHERE source_id=%s",(sid,))
+            conn.execute("DELETE FROM tenders WHERE source_id=%s",(sid,))

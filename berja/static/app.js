@@ -329,44 +329,68 @@ async function dictionaryView(token){
  workspace.append(table(["Термин","Тип","Вес","Группа"],d.rows.map(t=>[t.term,t.kind,t.weight,t.category||"—"])));pageControls(workspace,d.rows.length,d.total)
 }
 
-let tenderScope="all";
+let tenderScope="all",tenderIncludeDisabled=false;
 function tenderJobInfo(j){
  if(!j.job_status&&!j.status)return el("span","Не запускался","muted");
  const r=j.report||{},status=j.job_status||j.status,box=el("div",null,"tender-job");
  box.append(statusTag(status==="partial"?"partial":status));
  if(status==="partial")box.firstChild.textContent="Частично";
+ if(status==="cancelled")box.firstChild.textContent="Отменён";
  if(j.finished_at)box.append(el("small",new Date(j.finished_at).toLocaleString("ru-RU"),"muted"));
  if(["complete","partial","failed"].includes(status))box.append(el("small",`Страниц: ${r.pages||0} · Получено: ${r.received||0} · Новых: ${r.inserted||0} · Обновлено: ${r.updated||0} · Без изменений: ${r.unchanged||0} · Отсеяно: ${r.excluded||0}`,"muted"));
+ if(r.missing_deadline||r.truncated_positions)box.append(el("small",`Без срока: ${r.missing_deadline||0} · Сокращённых перечней: ${r.truncated_positions||0}`,"muted"));
  if(r.invalid||r.duplicates)box.append(el("small",`Некорректных: ${r.invalid||0} · Повторов: ${r.duplicates||0}`,"muted"));
  const reasons={NO_ID:"Нет ID",NO_TITLE:"Нет названия",NO_STATUS_OR_TYPE:"Нет статуса или типа",BAD_RECORD:"Некорректная запись"};for(const [key,n] of Object.entries(r.invalid_reasons||{}))box.append(el("small",(reasons[key]||key)+": "+n,"muted"));
- if(j.error)box.append(el("small",j.error,"tender-error"));
- for(const ev of (r.events||[]))box.append(el("small",[ev.http_status?"HTTP "+ev.http_status:null,ev.advice].filter(Boolean).join(" · "),"tender-error"));
+ if(j.error)box.append(el("small",j.error,status==="cancelled"?"muted":"tender-error"));
+ for(const ev of (r.events||[]))box.append(el("small",[ev.code,ev.http_status?"HTTP "+ev.http_status:null,ev.message,ev.advice].filter(Boolean).join(" · "),ev.severity==="warning"?"muted":"tender-error"));
  return box
 }
 async function tenderView(token){
  const [sources,rows,jobs]=await Promise.all([
-   api("tender-sources"),api("tenders?offset="+offset+"&scope="+tenderScope+"&q="+encodeURIComponent(query)),api("tender-jobs")
+   api("tender-sources"),api("tenders?offset="+offset+"&scope="+tenderScope+"&include_disabled="+tenderIncludeDisabled+"&q="+encodeURIComponent(query)),api("tender-jobs")
  ]);if(token!==generation)return;
  heading("Тендеры","Закупки, первоисточники и совпадения по вашему ассортименту",button("Обновить",render));
- const ready=sources.filter(s=>s.adapter),active=ready.filter(s=>s.enabled),running=sources.filter(s=>["queued","processing"].includes(s.job_status));
- workspace.append(add(el("div",null,"result-metrics"),resultMetric("Реестр площадок",sources.length),resultMetric("Доступно для сбора",ready.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length)));
+ const ready=sources.filter(s=>s.adapter),selected=sources.filter(s=>s.search_enabled),active=ready.filter(s=>s.enabled&&s.search_enabled),running=sources.filter(s=>["queued","processing"].includes(s.job_status));
+ workspace.append(add(el("div",null,"result-metrics"),resultMetric("Реестр площадок",sources.length),resultMetric("Поиск включён",selected.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length)));
+ const searchSwitch=s=>{
+   const control=el("button",null,"source-switch");
+   control.type="button";control.setAttribute("role","switch");
+   control.setAttribute("aria-label","Поиск: "+s.name);
+   control.setAttribute("aria-checked",String(s.search_enabled));
+   control.append(el("span",null,"source-switch-knob"));
+   const desc=el("span",s.search_enabled?"Включён":"Выключен","source-switch-text");
+   control.onclick=async()=>{control.disabled=true;try{
+      await api("tender-sources/"+s.id+"/search",{method:"PUT",body:{enabled:!s.search_enabled}});
+      notify(s.search_enabled?"Поиск отключён":"Поиск включён");render();
+   }catch(e){control.disabled=false;notify(e.message)}};
+   const node=add(el("div",null,"source-control"),add(el("div",null,"source-switch-row"),control,desc));
+   if(!s.adapter)node.append(el("small",s.search_enabled?"Ожидает подключения":"Адаптер не готов","muted"));
+   return node
+ };
  const actions=s=>{
    if(!s.adapter)return tag("Адаптер не готов");
    const busy=["queued","processing"].includes(s.job_status),row=el("div",null,"tender-action");
-   const run=button("Собрать сейчас",async()=>{run.disabled=true;try{await api("tender-sources/"+s.id+"/run",{method:"POST",body:{}});notify("Сбор поставлен в очередь");render()}catch(e){run.disabled=false;notify(e.message)}});run.disabled=busy;
+   const run=button("Собрать сейчас",async()=>{run.disabled=true;try{await api("tender-sources/"+s.id+"/run",{method:"POST",body:{}});notify("Сбор поставлен в очередь");render()}catch(e){run.disabled=false;notify(e.message)}});run.disabled=busy||!s.search_enabled;
    const auto=button(s.enabled?"Отключить автосбор":"Каждые 24 часа",async()=>{auto.disabled=true;try{await api("tender-sources/"+s.id+"/schedule",{method:"PUT",body:{enabled:!s.enabled}});render()}catch(e){auto.disabled=false;notify(e.message)}});
-   row.append(run,auto);if(s.next_run_at)row.append(el("small","Следующий сбор: "+new Date(s.next_run_at).toLocaleString("ru-RU"),"muted"));
+   auto.disabled=!s.search_enabled&&!s.enabled;row.append(run,auto);if(!s.search_enabled)row.append(el("small","Поиск приостановлен","muted"));if(s.next_run_at)row.append(el("small","Следующий сбор: "+new Date(s.next_run_at).toLocaleString("ru-RU"),"muted"));
    return row
  };
- workspace.append(resultSection("Подключение площадок",table(["Площадка","Регион","Автосбор","Закупок","Последний сбор","Действия"],[...sources].sort((a,b)=>Number(!!b.adapter)-Number(!!a.adapter)).map(s=>[resultLink(s.url,s.name)||s.name,s.region,s.adapter?tag(s.enabled?"Включён":"Вручную",s.enabled?"good":""):tag("Не подключена"),s.tender_count,tenderJobInfo(s),actions(s)]))));
- const search=el("input");search.type="search";search.placeholder="Название, заказчик или номер";search.value=query;
- const scope=el("select");for(const [v,label] of [["all","Все сохранённые"],["open","Открытые по сроку и статусу"]]){const o=el("option",label);o.value=v;scope.append(o)}scope.value=tenderScope;
+ workspace.append(resultSection("Подключение площадок",table(["Площадка","Регион","Поиск","Автосбор","Закупок","Последний сбор","Действия"],[...sources].sort((a,b)=>Number(!!b.adapter)-Number(!!a.adapter)).map(s=>[resultLink(s.url,s.name)||s.name,s.region,searchSwitch(s),s.adapter?tag(!s.search_enabled?(s.enabled?"Пауза":"Выключен"):s.enabled?"Включён":"Вручную",s.enabled&&s.search_enabled?"good":""):tag("Не подключена"),s.tender_count,tenderJobInfo(s),actions(s)]))));
+ const search=el("input");search.type="search";search.placeholder="Название, позиция, заказчик или номер";search.value=query;
+ const scope=el("select");for(const [v,label] of [["all","Все сохранённые"],["open","Подтверждённо открытые"],["deadline","Срок не истёк (вкл. неизвестный статус)"]]){const o=el("option",label);o.value=v;scope.append(o)}scope.value=tenderScope;
  const apply=()=>{query=search.value;tenderScope=scope.value;offset=0;render()};scope.onchange=apply;search.onkeydown=e=>{if(e.key==="Enter")apply()};
+ const showDisabled=el("input");showDisabled.type="checkbox";showDisabled.checked=tenderIncludeDisabled;
+ showDisabled.onchange=()=>{tenderIncludeDisabled=showDisabled.checked;apply()};
  const header=add(el("div",null,"row tender-filter"),search,scope,button("Найти",apply));
+ const archiveLabel=add(el("label",null,"source-archive"),showDisabled,el("span","Показать сохранённые закупки выключенных площадок"));
  const formattedDeadline=t=>t.deadline_on?add(el("div"),el("strong",t.deadline_on),t.deadline_local_time?el("small",t.deadline_local_time+" (время источника)","muted"):null):"Не указан";
- const title=t=>add(el("div",null,"tender-title"),resultLink(t.url,t.title)||el("span",t.title),el("small",[t.external_id,t.reference_no].filter(Boolean).join(" · "),"muted"),t.last_seen_at?el("small","Проверено: "+new Date(t.last_seen_at).toLocaleString("ru-RU"),"muted"):null);
- const lots=add(el("section",null,"surface result-section"),el("h2","Закупки"),header,
-    el("p","Срок и статус переданы площадкой. Открытые — только опубликованные или обновлённые закупки с известным неистёкшим сроком. Вес совпадения — не вероятность.","muted"),
+ const title=t=>{
+   const node=add(el("div",null,"tender-title"),resultLink(t.url,t.title)||el("span",t.title),el("small",[t.external_id,t.reference_no,t.notice_type].filter(Boolean).join(" · "),"muted"),t.last_seen_at?el("small","Проверено: "+new Date(t.last_seen_at).toLocaleString("ru-RU"),"muted"):null);
+   if(t.description)node.append(add(el("details",null,"tender-details"),el("summary","Позиции и описание"),el("p",t.description,"break")));
+   return node
+ };
+ const lots=add(el("section",null,"surface result-section"),el("h2","Закупки"),header,archiveLabel,
+    el("p","Открытые — только подтверждённые статусом и сроком. Hayot может передавать срок без статуса; сверяйте его в первоисточнике. Вес совпадения — не вероятность.","muted"),
     rows.length?table(["Тендер","Площадка / заказчик","Срок подачи","Статус источника","Вес","Совпадения"],rows.map(t=>[title(t),add(el("div"),el("strong",t.source),el("small",t.buyer||"—","muted")),formattedDeadline(t),t.notice_status||"Не указан",tag(String(t.score),t.score>=55?"good":""),t.hits.map(h=>h.term).join(", ")||"—"])):el("p","Закупки не найдены. Запустите сбор или измените фильтр.","notice"));
  pageControls(lots,rows.length);workspace.append(lots);
  workspace.append(resultSection("История сбора",jobs.length?table(["ID","Площадка","Запуск","Результат"],jobs.map(j=>[j.id,j.source,j.scheduled?"Автоматически":"Вручную",tenderJobInfo(j)])):el("p","История пока пуста.","muted")));

@@ -69,3 +69,18 @@
 .knowledge-evidence{padding:8px 0;border-bottom:1px solid var(--line)}
 .knowledge-evidence p{margin:5px 0}
 .knowledge-title small,.knowledge-evidence small{display:block;margin-top:4px}
+
+/* The search master switch is independent of the automatic schedule. */
+.source-control{display:flex;flex-direction:column;gap:.3rem;min-width:110px}
+.source-switch-row{display:flex;align-items:center;gap:.55rem;white-space:nowrap}
+.source-switch{position:relative;display:inline-flex;align-items:center;flex:none;width:40px;height:23px;padding:0;border:1px solid #b9c7cf;border-radius:20px;background:#d6dfe4;cursor:pointer;transition:background .16s,border-color .16s}
+.source-switch[aria-checked="true"]{background:#0d897b;border-color:#0d897b}
+.source-switch-knob{position:absolute;left:3px;width:15px;height:15px;border-radius:50%;background:white;box-shadow:0 1px 3px #0003;transition:transform .16s}
+.source-switch[aria-checked="true"] .source-switch-knob{transform:translateX(17px)}
+.source-switch:focus-visible{outline:2px solid #0d897b;outline-offset:3px}
+.source-switch:disabled{opacity:.6;cursor:wait}
+.source-switch-text{font-size:.8rem;color:#334d5a}
+.source-archive{display:flex;align-items:center;gap:.5rem;margin:.7rem 0;font-size:.85rem;color:#49616d}
+.source-archive input{width:auto;min-width:0;accent-color:#0d897b}
+.tender-details summary{cursor:pointer;color:#146d67;font-size:.8rem;margin-top:.35rem}
+.tender-details p{white-space:pre-wrap;font-size:.78rem;max-height:220px;overflow:auto}

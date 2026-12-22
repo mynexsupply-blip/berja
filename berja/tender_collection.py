@@ -1,4 +1,4 @@
-"""Official World Bank notice API and durable, opt-in collection queue."""
+"""Public procurement adapters and durable opt-in collection queue."""
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 import json
@@ -19,7 +19,7 @@ FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_nam
 PAGE_SIZE = 1000
 MAX_PAGES = 20
 MAX_SECONDS = 240
-ADAPTERS = {"world_bank"}
+ADAPTERS = {"world_bank", "hayot_public"}
 ACTIVE_STATUSES = {"published", "revised"}
 NOTICE_TYPES = {"invitation for bids", "request for bids", "request for quotations",
                 "request for expression of interest", "request for expressions of interest",
@@ -187,14 +187,14 @@ def new_report():
 
 
 def queue(conn, source_id, *, scheduled=False):
-    return conn.execute("""INSERT INTO tender_jobs(source_id,scheduled) VALUES(%s,%s)
+    return conn.execute("""INSERT INTO tender_jobs(source_id,scheduled) SELECT id,%s FROM tender_sources WHERE id=%s AND search_enabled
         ON CONFLICT (source_id) WHERE status IN ('queued','processing') DO NOTHING
-        RETURNING id""",(source_id,scheduled)).fetchone()
+        RETURNING id""",(scheduled,source_id)).fetchone()
 
 
 def enqueue_due():
     with db() as conn:
-        row = conn.execute("""SELECT id FROM tender_sources s WHERE enabled AND adapter=ANY(%s)
+        row = conn.execute("""SELECT id FROM tender_sources s WHERE enabled AND search_enabled AND adapter=ANY(%s)
             AND next_run_at<=now() AND NOT EXISTS (SELECT 1 FROM tender_jobs j WHERE j.source_id=s.id
             AND j.status IN ('queued','processing')) ORDER BY next_run_at,id
             LIMIT 1 FOR UPDATE SKIP LOCKED""",(list(ADAPTERS),)).fetchone()
@@ -211,17 +211,18 @@ def claim():
         conn.execute("""UPDATE tender_jobs SET status='failed',error='WORKER_INTERRUPTED: Сбор прерван. Запустите повторно.',
             finished_at=now() WHERE status='processing' AND started_at<now()-interval '20 minutes'""")
         return conn.execute("""UPDATE tender_jobs SET status='processing',started_at=now()
-            WHERE id=(SELECT id FROM tender_jobs WHERE status='queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+            WHERE id=(SELECT j.id FROM tender_jobs j JOIN tender_sources s ON s.id=j.source_id
+                WHERE j.status='queued' AND s.search_enabled ORDER BY j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED)
             RETURNING *""").fetchone()
 
 
 def persist(conn, source_id, data, report):
-    keys = ("title","url","buyer","reference_no","project_name","notice_type","notice_status",
+    keys = ("title","description","url","buyer","reference_no","project_name","notice_type","notice_status",
             "published_on","deadline_on","deadline_local_time")
     for row in data:
         existing = conn.execute("SELECT * FROM tenders WHERE source_id=%s AND external_id=%s FOR UPDATE",
                                 (source_id,row["external_id"])).fetchone()
-        values = tuple(row[k] for k in keys)
+        values = tuple(row.get(k, existing[k] if existing else "") if k=="description" else row[k] for k in keys)
         if not existing:
             if not row["track"]:
                 continue
@@ -230,7 +231,7 @@ def persist(conn, source_id, data, report):
                 VALUES(%s,%s,{','.join(['%s']*len(keys))},now())""",
                 (source_id,row["external_id"],*values))
             report["inserted"] += 1
-        elif any(existing[k] != row[k] for k in keys):
+        elif any(existing[k] != v for k,v in zip(keys,values)):
             conn.execute(f"""UPDATE tenders SET {','.join(k+'=%s' for k in keys)},
                 updated_at=now(),last_seen_at=now() WHERE id=%s""",(*values,existing["id"]))
             report["updated"] += 1
@@ -245,18 +246,33 @@ def run_once():
     if not job:
         return False
     report = new_report()
+    source=None
     try:
         with db() as conn:
             source = conn.execute("SELECT * FROM tender_sources WHERE id=%s",(job["source_id"],)).fetchone()
         if not source or source["adapter"] not in ADAPTERS:
             raise problem("NO_ADAPTER","Нет реализованного адаптера для площадки.")
-        data = collect_world_bank(report)
+        def check_active():
+            with db() as conn:
+                active=conn.execute("""SELECT 1 FROM tender_jobs j JOIN tender_sources s ON s.id=j.source_id
+                    WHERE j.id=%s AND j.status='processing' AND s.search_enabled""",(job["id"],)).fetchone()
+            if not active:
+                raise problem("SEARCH_DISABLED","Сбор остановлен: поиск отключён.")
+        check_active()
+        if source["adapter"]=="world_bank":
+            def checked_reader(offset):
+                check_active()
+                return read_page(offset)
+            data = collect_world_bank(report,page_reader=checked_reader)
+        else:
+            from berja.hayot_collection import collect_hayot
+            data = collect_hayot(report,check_active=check_active)
         with db() as conn:
-            locked = conn.execute("SELECT status FROM tender_jobs WHERE id=%s FOR UPDATE",(job["id"],)).fetchone()
-            if locked["status"] != "processing":
+            # Lock source before job, in the same order as the master switch.
+            current=conn.execute("SELECT search_enabled FROM tender_sources WHERE id=%s FOR UPDATE",(job["source_id"],)).fetchone()
+            locked=conn.execute("SELECT status FROM tender_jobs WHERE id=%s FOR UPDATE",(job["id"],)).fetchone()
+            if not current["search_enabled"] or locked["status"] != "processing":
                 return True
-            # Serialize imports/manual writes for the same source.
-            conn.execute("SELECT id FROM tender_sources WHERE id=%s FOR UPDATE",(job["source_id"],))
             persist(conn,job["source_id"],data,report)
             conn.execute("UPDATE tender_jobs SET status=%s,report=%s,finished_at=now() WHERE id=%s",
                          ("partial" if report["partial"] else "complete",jsonb(report),job["id"]))
@@ -266,7 +282,7 @@ def run_once():
                           "Проверьте журнал worker и повторите сбор.")
         # The transaction rolls back on persistence failure; do not claim committed writes.
         report.update(inserted=0,updated=0,unchanged=0)
-        event(report,exc,API)
+        event(report,exc,API if source and source["adapter"]=="world_bank" else "")
         with db() as conn:
             conn.execute("""UPDATE tender_jobs SET status='failed',error=%s,report=%s,finished_at=now()
                 WHERE id=%s AND status='processing'""",(exc.code+": "+str(exc),jsonb(report),job["id"]))
