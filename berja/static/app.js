@@ -435,6 +435,7 @@ async function tenderView(token){
    api("tender-sources"),api("tenders/ranked?"+params)
  ]);if(token!==generation)return;
  const rows=data.rows,counts=data.counts;
+ const usable=s=>Boolean(s.adapter)&&["ready","limited"].includes(s.integration_state);
  heading("Тендеры","Релевантные закупки по вашему действующему ассортименту",add(el("div",null,"row"),
    button("Площадки",()=>location.hash="platforms"),button("Обновить",render)));
  const priorityCard=(key,label,count)=>{
