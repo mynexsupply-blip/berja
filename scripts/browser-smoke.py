@@ -420,6 +420,43 @@ def scenario(page, url):
     expect(original).to_have_attribute("href","https://xt-xarid.uz/procedure/99001/core")
     expect(page.get_by_text("Synthetic TenderInfo compressor "+code,exact=True)).to_be_visible()
     check("AIIB and TenderInfo opt-in, collection, partial coverage and original source link")
+    # Anonymous Etender listing + detail, with real browser actions and
+    # synthetic payloads for both procedure types.
+    from berja import etender_collection as et
+    from tests.test_etender_collection import record as et_record, detail as et_detail, encode as et_encode
+    source=next(s for s in api("tender-sources") if s["adapter"]=="etender_public")
+    endpoint=f"tender-sources/{source['id']}"
+    source_row=page.get_by_role("row").filter(has=page.get_by_role("switch",name="Поиск: "+source["name"],exact=True))
+    expect(source_row.get_by_text("Адаптер готов",exact=True)).to_be_visible()
+    if not source["search_enabled"]:
+        with page.expect_response(lambda r:r.url.endswith("/api/"+endpoint+"/search") and r.request.method=="PUT") as switched:
+            source_row.get_by_role("switch").click()
+        assert switched.value.ok
+    with page.expect_response(lambda r:r.url.endswith("/api/"+endpoint+"/run") and r.request.method=="POST") as queued:
+        source_row.get_by_role("button",name="Собрать сейчас").click()
+    assert queued.value.status==201
+    def et_sample(typ):
+        sample=et_record(typ=typ)
+        sample.update(name="Synthetic Etender "+str(typ)+" "+code,
+                      start_date=today_uz().isoformat()+"T10:00:00",
+                      end_date=(today_uz()+timedelta(days=5)).isoformat()+"T17:30:00")
+        return sample
+    def et_read(address,types,**kw):
+        if address.endswith("/robots.txt"):return None
+        if address==et.LIST:return et_encode([et_sample(kw["json_body"]["TypeId"])])
+        return et_encode(et_detail(et_sample(int(address.removeprefix(et.DETAIL).split("/")[0])//100000)))
+    with patch.object(et,"fetch",side_effect=et_read),patch("berja.public_procurement.time.sleep"):
+        assert run_once()
+    assert api("tender-jobs")[0]["report"]["inserted"]==2
+    refresh()
+    expect(source_row.get_by_text("Разделы UZEX Etender",exact=True)).to_be_visible()
+    page.get_by_label("Площадка",exact=True).select_option(str(source["id"]))
+    lot=page.get_by_role("row").filter(has_text="Synthetic Etender 2 "+code)
+    expect(lot.get_by_role("link",name="Synthetic Etender 2 "+code)).to_have_attribute("href",et.SITE+"200001")
+    expect(lot.get_by_text("Начальная сумма: 1 234 567,5 UZS",exact=True)).to_be_visible()
+    expect(lot.get_by_text("Карточка получена:",exact=False)).to_be_visible()
+    check("Etender direct tender and selection collection, budget, source link and details in the UI")
+
 
 
 

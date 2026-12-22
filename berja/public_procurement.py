@@ -58,7 +58,7 @@ class PublicReader:
             raise problem("ROBOTS_DELAY","Интервал robots.txt превышает лимит сбора.")
         self.started=self.last=time.monotonic()
 
-    def get(self,url,types):
+    def get(self,url,types,*,reader=None):
         self.check_active()
         if not url.startswith(self.root+"/") or not self.robots.can_fetch(AGENT,url):
             raise problem("ROBOTS_BLOCKED","Получение страницы не разрешено robots.txt.")
@@ -67,7 +67,7 @@ class PublicReader:
         time.sleep(max(0,self.last+self.delay-time.monotonic()))
         self.check_active()
         self.last=time.monotonic()
-        raw=self.read(url,types)
+        raw=(reader or self.read)(url,types)
         if not raw:
             raise problem("EMPTY_RESPONSE","Источник вернул пустой ответ.")
         return raw

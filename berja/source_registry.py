@@ -1,8 +1,8 @@
 """Integration readiness is distinct from enabled switches and actual run results."""
 CHECKED_ON = "2026-12-22"
 PROFILES = {
-    "https://xarid.uzex.uz": ("needs_channel","robots.txt вернул HTML. Прямой канал не подтверждён; часть аукционов доступна через TenderInfo."),
-    "https://etender.uzex.uz": ("js_only","Открывается JavaScript-оболочка. Часть тендеров доступна через TenderInfo; нужен прямой разрешённый API."),
+    "https://xarid.uzex.uz": ("access_issue","При проверке 22.12.2026: HTTP 503 для robots.txt, API торгов HTTP 403. Часть аукционов через TenderInfo."),
+    "https://etender.uzex.uz": ("ready","Прямой публичный интерфейс Etender: тендеры и отборы. Проверен без токена. Ограниченная проверка подробностей; нужна приёмка с VPS."),
     "https://xt-xarid.uz": ("ready","Публичные списки Hayot: 5 видов процедур, ограниченная глубина. Статусы проверяются на площадке."),
     "https://tender.mc.uz": ("needs_channel","robots.txt перенаправляет запрос; прямой канал не подтверждён."),
     "https://xarid.mf.uz": ("access_issue","При проверке robots.txt: HTTP 503. Дополнительно зарегистрирован Xarid ICPPA."),
@@ -17,7 +17,7 @@ PROFILES = {
     "https://tendex.uz": ("permission","Оферта запрещает массовую автоматическую выгрузку. Требуется разрешённый канал интеграции."),
     "https://tenderinfo.uz": ("limited","Открытые карточки: UZEX, Hayot и тематические списки. Сроки и ссылки из агрегатора; охват неполный."),
     "https://tanlo.uz": ("needs_channel","Разрешённый публичный API или экспорт не подтверждён."),
-    "https://uztender.com": ("licensed","Документированный API на тарифе Бизнес. Токен и разрешённый доступ необходимы; адаптер не подключён."),
+    "https://uztender.com": ("licensed","Отложено по решению владельца. Только официальный API/разрешённый экспорт, без парсинга. Платная подписка не подключена."),
     "https://tender.asia": ("js_only","Карточки загружаются JavaScript; разрешённый источник данных не подтверждён."),
     "https://projects.worldbank.org": ("ready","Официальный API уведомлений; отбор закупок Узбекистана."),
     "https://www.adb.org": ("access_issue","При проверке robots.txt: HTTP 403. Нужен разрешённый канал данных АБР."),

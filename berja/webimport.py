@@ -45,7 +45,17 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             sock.close()
             raise
 
-def fetch(url, types):
+def fetch(url, types, *, json_body=None):
+    # Only the verified public read-only Etender listing uses POST. This is
+    # not a general HTTP client for arbitrary user-provided POST targets.
+    if json_body is not None:
+        if (url != "https://apietender.uzex.uz/api/common/TradeList" or
+                not isinstance(json_body,dict) or set(json_body)!={"From","To","TypeId","System_Id"} or
+                any(type(v) is not int for v in json_body.values()) or
+                json_body["TypeId"] not in (1,2) or json_body["System_Id"]!=0 or
+                not 1<=json_body["From"]<=json_body["To"]<=800 or
+                json_body["To"]-json_body["From"]>=20):
+            raise DiagnosticProblem("Недопустимый запрос списка Etender.",stage="tender_source",code="BAD_LIST_REQUEST")
     u=public_url(url)
     try: ips=public_ips(u.hostname)
     except OSError as exc: raise network_problem(exc,"website") from None
@@ -53,7 +63,12 @@ def fetch(url, types):
     limit=10*1024*1024 if any(t in types for t in ("application/pdf","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.ms-excel","text/csv")) else LIMIT
     try:
         target=(u.path or '/')+('?' + u.query if u.query else '')
-        conn.request('GET',target,headers={'User-Agent':AGENT,'Accept':', '.join(types),'Accept-Encoding':'identity'})
+        headers={'User-Agent':AGENT,'Accept':', '.join(types),'Accept-Encoding':'identity'}
+        if json_body is None:
+            conn.request('GET',target,headers=headers)
+        else:
+            conn.request('POST',target,body=json.dumps(json_body).encode('utf-8'),
+                         headers={**headers,'Content-Type':'application/json'})
         response=conn.getresponse()
         if response.status==404 and 'text/plain' in types:
             return None

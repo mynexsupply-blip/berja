@@ -354,7 +354,12 @@ function tenderJobInfo(j){
    for(const [name,info] of Object.entries(r.lists))listInfo.append(el("small",name+": "+(info.status==="error"?info.code:info.status==="pending"?"Не прочитан":"Видно "+info.received+" из "+info.total),"muted"));
    box.append(listInfo)
  }
- if(r.details_limit)box.append(el("small",`Уникальных карточек: ${r.unique_cards||0} · Подробностей за запуск: ${r.details_fetched||0} из ${r.details_limit} · Всего со ссылкой: ${r.details_available||0}`,"muted"));
+ if(r.etender_sections){
+   const info=add(el("details"),el("summary","Разделы UZEX Etender"));
+   for(const [key,st] of Object.entries(r.etender_sections))info.append(el("small",`${key==="tender"?"Тендеры":"Отборы"}: ${st.received||0} из ${st.total??"?"} · ${st.pages||0} стр. · ${{complete:"Обработан",partial:"Частично",limited:"Лимит",error:st.code||"Ошибка",pending:"Не завершён"}[st.status]||st.status}`,"muted"));
+   box.append(info)
+ }
+ if(r.details_limit)box.append(el("small",`Уникальных карточек: ${r.unique_cards||0} · Подробностей за запуск: ${r.details_fetched||0} из ${r.details_limit} · ${r.etender_sections?"С подробностями":"Всего со ссылкой"}: ${r.details_available||0}`,"muted"));
  if(r.sections){
    const names={tender:"Тендеры",selection:"Отборы",request_proposals:"Запросы предложений",reduction:"Аукционы",local_reduction:"Местные аукционы"};
    const statuses={complete:"Обработан",partial:"Частично",limited:"Лимит страниц",error:"Ошибка",blocked:"Запрещён",pending:"Не завершён"};
@@ -478,6 +483,14 @@ async function tenderView(token){
      if(t.origin_url){const original=resultLink(t.origin_url,"Открыть оригинал (ссылка из агрегатора)");if(original)node.append(original)}
      node.append(el("small",t.origin_checked_at?"Сведения из агрегатора на "+new Date(t.origin_checked_at).toLocaleString("ru-RU")+"; сверить в оригинале.":"Подробная карточка ещё не получена.","muted"))
    }
+   if(t.budget_amount&&t.budget_currency){
+     const parts=String(t.budget_amount).split(".");
+     const integer=parts[0].replace(/\B(?=(\d{3})+(?!\d))/g," ");
+     const fraction=(parts[1]||"").replace(/0+$/,"");
+     node.append(el("small","Начальная сумма: "+integer+(fraction?","+fraction:"")+" "+t.budget_currency,"muted"))
+   }
+   if(t.buyer_region)node.append(el("small",t.buyer_region,"muted"));
+   if(t.detail_checked_at)node.append(el("small","Карточка получена: "+new Date(t.detail_checked_at).toLocaleString("ru-RU"),"muted"));
    if(t.description)node.append(add(el("details",null,"tender-details"),el("summary","Позиции и описание"),el("p",t.description,"break")));
    return node
  };
