@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import os
+import re
 import time
 from pathlib import Path
 from typing import Literal
@@ -33,7 +34,16 @@ def valid_session(request,user,password):
 
 @app.middleware('http')
 async def protect(request: Request,call_next):
-    if request.url.path not in ('/healthz','/login','/login.css','/login.js'):
+    relay = request.url.path == '/api/tender-relay/xarid' and request.method == 'POST'
+    if relay:
+        expected=os.getenv('BERJA_XARID_RELAY_TOKEN','')
+        supplied=request.headers.get('authorization','')
+        if len(expected)<32:
+            return PlainTextResponse('Xarid relay не настроен.',503)
+        if not supplied.startswith('Bearer ') or not hmac.compare_digest(supplied[7:].encode(),expected.encode()):
+            return PlainTextResponse('Доступ запрещён.',401,headers={'WWW-Authenticate':'Bearer'})
+        request.state.actor='tender-radar-relay'
+    elif request.url.path not in ('/healthz','/login','/login.css','/login.js'):
         user=os.getenv('ADMIN_USER','admin')
         password=os.getenv('ADMIN_PASSWORD','')
         if len(password)<24:
@@ -49,13 +59,13 @@ async def protect(request: Request,call_next):
                 return RedirectResponse('/login',status_code=303,headers={'Cache-Control':'no-store'})
             return PlainTextResponse('Вход в BERJA',401,headers={'WWW-Authenticate':'Basic realm="BERJA", charset="UTF-8"'})
         request.state.actor=user
-        if request.method not in ('GET','HEAD','OPTIONS'):
-            if request.headers.get('x-berja-request')!='1':
-                return PlainTextResponse('Запрос отклонён.',403)
-            try: size=int(request.headers.get('content-length','-1'))
-            except ValueError: size=-1
-            if not 0<=size<=MAX_BYTES+65536:
-                return PlainTextResponse('Слишком большой запрос или отсутствует Content-Length.',413)
+    if request.method not in ('GET','HEAD','OPTIONS') and request.url.path not in ('/login',):
+        if request.headers.get('x-berja-request')!='1':
+            return PlainTextResponse('Запрос отклонён.',403)
+        try: size=int(request.headers.get('content-length','-1'))
+        except ValueError: size=-1
+        if not 0<=size<=MAX_BYTES+65536:
+            return PlainTextResponse('Слишком большой запрос или отсутствует Content-Length.',413)
     response=await call_next(request)
     response.headers['Cache-Control']='no-store'
     response.headers['X-Content-Type-Options']='nosniff'
@@ -299,6 +309,70 @@ def tender_file_import(source_id:int,request:Request,file:UploadFile=File(...)):
         audit(conn,request.state.actor,'import_file','tender_sources',source_id,
               {'job_id':job['id'],'inserted':report['inserted'],'updated':report['updated'],'invalid':report['invalid']})
     return {'id':job['id'],'status':status,'report':report,'error':error}
+
+class XaridRelayRecord(BaseModel):
+    model_config={"extra":"forbid"}
+    external_id:str=Field(min_length=1,max_length=25,pattern=r"^[0-9]{1,25}$")
+    title:str=Field(min_length=1,max_length=1000)
+    description:str=Field(default="",max_length=20000)
+    url:str=Field(min_length=1,max_length=200)
+    buyer:str=Field(default="",max_length=500)
+    reference_no:str=Field(default="",max_length=250)
+    project_name:str=Field(default="",max_length=500)
+    notice_type:str=Field(default="Запрос предложений",max_length=150)
+    notice_status:str=Field(default="published",max_length=100)
+    published_on:date|None=None
+    deadline_on:date|None=None
+    deadline_local_time:str=Field(default="",max_length=5)
+    budget_amount:str=Field(default="",max_length=80)
+    budget_currency:str=Field(default="UZS",max_length=20)
+    buyer_region:str=Field(default="",max_length=120)
+
+class XaridRelayBatch(BaseModel):
+    model_config={"extra":"forbid"}
+    records:list[XaridRelayRecord]=Field(min_length=1,max_length=40)
+
+@app.post('/api/tender-relay/xarid',status_code=201)
+def xarid_relay(data:XaridRelayBatch,request:Request):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from berja.tender_collection import new_report,persist,today_uz
+    source_url='https://xarid.uzex.uz'
+    with db() as conn:
+        source=conn.execute("SELECT * FROM tender_sources WHERE url=%s AND adapter='xarid_relay' AND in_scope FOR UPDATE",
+                            (source_url,)).fetchone()
+        if not source: raise HTTPException(404,'Площадка Xarid не настроена.')
+        if not source['search_enabled']: raise HTTPException(409,'Поиск площадки Xarid отключён.')
+        if conn.execute("SELECT 1 FROM tender_jobs WHERE source_id=%s AND status IN ('queued','processing')",
+                        (source['id'],)).fetchone():
+            raise HTTPException(409,'Дождитесь завершения активного сбора площадки Xarid.')
+        rows=[]
+        for record in data.records:
+            expected=f'https://xarid.uzex.uz/request-proposal/3/detail/{record.external_id}'
+            if record.url!=expected:
+                raise HTTPException(422,'Ссылка Xarid не совпадает с ID лота.')
+            if record.deadline_local_time and not re.fullmatch(r'(?:[01]\\d|2[0-3]):[0-5]\\d',record.deadline_local_time):
+                raise HTTPException(422,'Неверное местное время окончания.')
+            rows.append({
+                'external_id':record.external_id,'title':record.title,'description':record.description,
+                'url':record.url,'buyer':record.buyer,'reference_no':record.reference_no,
+                'project_name':record.project_name,'notice_type':record.notice_type,
+                'notice_status':record.notice_status,'published_on':record.published_on,
+                'deadline_on':record.deadline_on,'deadline_local_time':record.deadline_local_time,
+                'budget_amount':record.budget_amount,'budget_currency':record.budget_currency,
+                'buyer_region':record.buyer_region,'track':record.deadline_on is None or record.deadline_on>=today_uz(),
+                'detail_checked_at':datetime.now(ZoneInfo('Asia/Tashkent')).replace(tzinfo=None),
+            })
+        report=new_report()
+        report.update(pages=1,source_total=len(rows),received=len(rows))
+        persist(conn,source['id'],rows,report)
+        status='partial' if report['partial'] else 'complete'
+        job=conn.execute("""INSERT INTO tender_jobs(source_id,status,scheduled,started_at,finished_at,report,error)
+            VALUES(%s,%s,false,now(),now(),%s,'') RETURNING id""",
+            (source['id'],status,jsonb(report))).fetchone()
+        audit(conn,request.state.actor,'relay_import','tender_sources',source['id'],
+              {'job_id':job['id'],'received':len(rows),'inserted':report['inserted'],'updated':report['updated']})
+    return {'id':job['id'],'status':status,'report':report}
 
 @app.get('/api/tender-jobs')
 def tender_jobs():
