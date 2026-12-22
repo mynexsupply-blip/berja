@@ -101,3 +101,7 @@
 .tender-feedback .feedback-clear{border:none;background:none;color:#536c78;padding:3px}
 #tender-platforms{scroll-margin-top:76px}
 @media(max-width:720px){.rank-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.rank-card{min-height:78px;padding:10px}.rank-selects{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.platform-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+#tender-platforms td:first-child .source-control{min-width:180px;max-width:250px}
+@media(max-width:850px){.platform-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}

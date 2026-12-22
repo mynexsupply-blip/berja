@@ -384,6 +384,43 @@ def scenario(page, url):
     page.get_by_role("button",name="Фильтр: Высокий приоритет",exact=True).click()
     expect(page.get_by_text("Synthetic imported excavator",exact=True)).to_be_visible()
     check("local procurement CSV import from enabled source and match in ranked list")
+    # New public sources: show readiness separately from opt-in, collect one
+    # synthetic public card, then verify its origin evidence in the browser.
+    from berja import public_procurement as pp
+    from tests.test_public_procurement import listing, card, detail, LABEL, rss, item
+    sources = api("tender-sources")
+    aiib = next(s for s in sources if s["adapter"]=="aiib_rss")
+    ti = next(s for s in sources if s["adapter"]=="tenderinfo_public")
+    assert not aiib["search_enabled"] and not ti["search_enabled"]
+    assert len(sources)>=22
+    for src in (ti,aiib):
+        endpoint=f"tender-sources/{src['id']}"
+        source_row=page.get_by_role("row").filter(has=page.get_by_role("switch",name="Поиск: "+src["name"],exact=True))
+        expect(source_row.get_by_text("Ограниченный охват",exact=True)).to_be_visible()
+        with page.expect_response(lambda r:r.url.endswith("/api/"+endpoint+"/search") and r.request.method=="PUT") as switched:
+            source_row.get_by_role("switch").click()
+        assert switched.value.ok
+        with page.expect_response(lambda r:r.url.endswith("/api/"+endpoint+"/run") and r.request.method=="POST") as queued:
+            source_row.get_by_role("button",name="Собрать сейчас").click()
+        assert queued.value.status==201
+        def read_public(address,types):
+            if address.endswith("/robots.txt"):return b"User-agent: *\nAllow: /"
+            if address==pp.RSS:return rss(item("REOI_synthetic.pdf",published=today_uz().strftime("%b %d, %Y"),title="Synthetic AIIB project "+code))
+            if address.endswith("/manba/xt-tanlov"):
+                return listing(card(title="Synthetic TenderInfo compressor "+code),total=2)
+            return detail(deadline=(today_uz()+timedelta(days=6)).strftime("%d.%m.%Y")+" 23:59")
+        with patch.object(pp,"fetch",side_effect=read_public),patch.object(pp,"LISTS",{"/manba/xt-tanlov":LABEL}),patch.object(pp.time,"sleep"):
+            assert run_once()
+        refresh()
+        expect(source_row.get_by_text("Частично",exact=True)).to_be_visible()
+        assert api("tender-jobs")[0]["report"]["inserted"]==1
+    # Drop the source filter by going through the existing filter controls.
+    page.get_by_label("Площадка",exact=True).select_option(str(ti["id"]))
+    original=page.get_by_role("link",name="Открыть оригинал (ссылка из агрегатора)",exact=True)
+    expect(original).to_have_attribute("href","https://xt-xarid.uz/procedure/99001/core")
+    expect(page.get_by_text("Synthetic TenderInfo compressor "+code,exact=True)).to_be_visible()
+    check("AIIB and TenderInfo opt-in, collection, partial coverage and original source link")
+
 
 
 

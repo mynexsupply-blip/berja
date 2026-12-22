@@ -19,7 +19,7 @@ FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_nam
 PAGE_SIZE = 1000
 MAX_PAGES = 20
 MAX_SECONDS = 240
-ADAPTERS = {"world_bank", "hayot_public"}
+ADAPTERS = {"world_bank", "hayot_public", "aiib_rss", "tenderinfo_public"}
 ACTIVE_STATUSES = {"published", "revised"}
 NOTICE_TYPES = {"invitation for bids", "request for bids", "request for quotations",
                 "request for expression of interest", "request for expressions of interest",
@@ -218,25 +218,32 @@ def claim():
 
 def persist(conn, source_id, data, report):
     keys = ("title","description","url","buyer","reference_no","project_name","notice_type","notice_status",
-            "published_on","deadline_on","deadline_local_time")
+            "published_on","deadline_on","deadline_local_time","origin_name","origin_url")
+    dates={"published_on","deadline_on"}
     for row in data:
         existing = conn.execute("SELECT * FROM tenders WHERE source_id=%s AND external_id=%s FOR UPDATE",
                                 (source_id,row["external_id"])).fetchone()
-        values = tuple(row.get(k, existing[k] if existing else "") if k=="description" else row[k] for k in keys)
+        # Summary-only observations must not erase previously verified detail fields.
+        if existing and existing["origin_name"] and row.get("origin_name") and existing["origin_name"]!=row["origin_name"]:
+            invalid(report,"DUPLICATE_CONFLICT")
+            report["partial"]=True
+            continue
+        values = tuple(row.get(k,existing[k] if existing else None if k in dates else "") for k in keys)
+        checked=row.get("origin_checked_at",existing["origin_checked_at"] if existing else None)
         if not existing:
             if not row["track"]:
                 continue
             # Column names come only from the fixed tuple above.
-            conn.execute(f"""INSERT INTO tenders(source_id,external_id,{','.join(keys)},last_seen_at,ingest_method)
-                VALUES(%s,%s,{','.join(['%s']*len(keys))},now(),'collector')""",
-                (source_id,row["external_id"],*values))
+            conn.execute(f"""INSERT INTO tenders(source_id,external_id,{','.join(keys)},last_seen_at,ingest_method,origin_checked_at)
+                VALUES(%s,%s,{','.join(['%s']*len(keys))},now(),'collector',%s)""",
+                (source_id,row["external_id"],*values,checked))
             report["inserted"] += 1
         elif existing["ingest_method"]!="collector" or any(existing[k] != v for k,v in zip(keys,values)):
             conn.execute(f"""UPDATE tenders SET {','.join(k+'=%s' for k in keys)},
-                updated_at=now(),last_seen_at=now(),ingest_method='collector' WHERE id=%s""",(*values,existing["id"]))
+                updated_at=now(),last_seen_at=now(),ingest_method='collector',origin_checked_at=%s WHERE id=%s""",(*values,checked,existing["id"]))
             report["updated"] += 1
         else:
-            conn.execute("UPDATE tenders SET last_seen_at=now() WHERE id=%s",(existing["id"],))
+            conn.execute("UPDATE tenders SET last_seen_at=now(),origin_checked_at=%s WHERE id=%s",(checked,existing["id"]))
             report["unchanged"] += 1
 
 
@@ -264,9 +271,23 @@ def run_once():
                 check_active()
                 return read_page(offset)
             data = collect_world_bank(report,page_reader=checked_reader)
-        else:
+        elif source["adapter"]=="hayot_public":
             from berja.hayot_collection import collect_hayot
             data = collect_hayot(report,check_active=check_active)
+        elif source["adapter"]=="aiib_rss":
+            from berja.public_procurement import collect_aiib
+            data=collect_aiib(report,check_active=check_active)
+        elif source["adapter"]=="tenderinfo_public":
+            from berja.public_procurement import collect_tenderinfo
+            from berja.search_dictionary import Matcher,vocabulary
+            with db() as conn:
+                matcher=Matcher(vocabulary(conn))
+                previous={r["external_id"]:r["origin_checked_at"] for r in conn.execute(
+                    "SELECT external_id,origin_checked_at FROM tenders WHERE source_id=%s AND origin_url<>''",
+                    (job["source_id"],)).fetchall()}
+            def score(row):
+                return max((h["weight"] for h in matcher.match(row["title"])),default=0)
+            data=collect_tenderinfo(report,check_active=check_active,score=score,previous=previous)
         with db() as conn:
             # Lock source before job, in the same order as the master switch.
             current=conn.execute("SELECT search_enabled FROM tender_sources WHERE id=%s FOR UPDATE",(job["source_id"],)).fetchone()

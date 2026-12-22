@@ -349,6 +349,12 @@ function tenderJobInfo(j){
    for(const entry of r.invalid_rows)invalid.append(el("small","Строка "+entry.row+": "+(reasons[entry.reason]||entry.reason),"muted"));
    box.append(invalid)
  }
+ if(r.lists){
+   const listInfo=add(el("details"),el("summary","Списки TenderInfo"));
+   for(const [name,info] of Object.entries(r.lists))listInfo.append(el("small",name+": "+(info.status==="error"?info.code:info.status==="pending"?"Не прочитан":"Видно "+info.received+" из "+info.total),"muted"));
+   box.append(listInfo)
+ }
+ if(r.details_limit)box.append(el("small",`Уникальных карточек: ${r.unique_cards||0} · Подробностей за запуск: ${r.details_fetched||0} из ${r.details_limit} · Всего со ссылкой: ${r.details_available||0}`,"muted"));
  if(r.sections){
    const names={tender:"Тендеры",selection:"Отборы",request_proposals:"Запросы предложений",reduction:"Аукционы",local_reduction:"Местные аукционы"};
    const statuses={complete:"Обработан",partial:"Частично",limited:"Лимит страниц",error:"Ошибка",blocked:"Запрещён",pending:"Не завершён"};
@@ -398,10 +404,6 @@ async function tenderView(token){
       notify(s.search_enabled?"Поиск отключён":"Поиск включён");render();
    }catch(e){control.disabled=false;notify(e.message)}};
    const node=add(el("div",null,"source-control"),add(el("div",null,"source-switch-row"),control,desc));
-   if(!s.adapter){
-     const notes={"https://xarid.uzex.uz":"Публичный интерфейс сбора не подтверждён","https://etender.uzex.uz":"Публичный интерфейс сбора не подтверждён","https://tender.asia":"Карточки загружаются JavaScript; требуется разрешённый источник данных","https://tendex.uz":"Массовая автоматическая выгрузка запрещена правилами сервиса"};
-     node.append(el("small",notes[s.url]||(s.search_enabled?"Ожидает подключения":"Адаптер не готов"),"muted"))
-   }
    return node
  };
  const actions=s=>{
@@ -412,10 +414,13 @@ async function tenderView(token){
    auto.disabled=!s.search_enabled&&!s.enabled;row.append(run,auto);if(!s.search_enabled)row.append(el("small","Поиск приостановлен","muted"));if(s.next_run_at)row.append(el("small","Следующий сбор: "+new Date(s.next_run_at).toLocaleString("ru-RU"),"muted"));
    return row
  };
- const platforms=resultSection("Подключение площадок",table(["Площадка","Регион","Поиск","Автосбор","Закупок","Последний сбор","Действия"],[...sources].sort((a,b)=>Number(!!b.adapter)-Number(!!a.adapter)).map(s=>[resultLink(s.url,s.name)||s.name,s.region,searchSwitch(s),s.adapter?tag(!s.search_enabled?(s.enabled?"Пауза":"Выключен"):s.enabled?"Включён":"Вручную",s.enabled&&s.search_enabled?"good":""):tag("Не подключена"),s.tender_count,tenderJobInfo(s),actions(s)])));
+ const sourceState={ready:"Адаптер готов",limited:"Ограниченный охват",needs_channel:"Нужен канал данных",access_issue:"Требуется проверка доступа",js_only:"Динамический сайт",permission:"Нужно разрешение",licensed:"Лицензируемый API"};
+ const platformLabel=s=>add(el("div",null,"source-control"),resultLink(s.url,s.name)||el("span",s.name),tag(sourceState[s.integration_state]||"Не проверено",s.integration_state==="ready"?"good":s.integration_state==="limited"?"warn":""),el("small",s.integration_note||"","muted"));
+ const platforms=resultSection("Подключение площадок",table(["Площадка","Регион","Поиск","Автосбор","Закупок","Последний сбор","Действия"],[...sources].sort((a,b)=>Number(!!b.adapter)-Number(!!a.adapter)).map(s=>[platformLabel(s),s.region,searchSwitch(s),s.adapter?tag(!s.search_enabled?(s.enabled?"Пауза":"Выключен"):s.enabled?"Включён":"Вручную",s.enabled&&s.search_enabled?"good":""):tag("Не подключена"),s.tender_count,tenderJobInfo(s),actions(s)])));
  platforms.id="tender-platforms";
- const platformMetrics=add(el("div",null,"result-metrics"),resultMetric("Реестр площадок",sources.length),resultMetric("Поиск включён",selected.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length));
+ const platformMetrics=add(el("div",null,"result-metrics platform-metrics"),resultMetric("Реестр площадок",sources.length),resultMetric("Адаптеры готовы",ready.length),resultMetric("Ожидают подключения",sources.length-ready.length),resultMetric("Поиск включён",selected.length),resultMetric("Автосбор",active.length),resultMetric("В очереди / сбор",running.length));
  platforms.insertBefore(platformMetrics,platforms.lastChild);
+ platforms.insertBefore(el("p","Готовность адаптера не означает успешный сбор на VPS. Проверка доступности: 22.12.2026, внешняя среда. TenderInfo — отдельный агрегатор, его переключатель не выключается вместе с исходными площадками.","muted"),platforms.lastChild);
  const search=el("input");search.type="search";search.placeholder="Название, позиция, заказчик или номер";search.value=query;
  const select=(options,value,label)=>{
    const n=el("select");n.setAttribute("aria-label",label);
@@ -467,7 +472,12 @@ async function tenderView(token){
  const archiveLabel=add(el("label",null,"source-archive"),showDisabled,el("span","Показать сохранённые закупки выключенных площадок"));
  const formattedDeadline=t=>t.deadline_on?add(el("div"),el("strong",t.deadline_on),t.deadline_local_time?el("small",t.deadline_local_time+" (время источника)","muted"):null):"Не указан";
  const title=t=>{
-   const node=add(el("div",null,"tender-title"),resultLink(t.url,t.title)||el("span",t.title),el("small",[t.external_id,t.reference_no,t.notice_type,t.ingest_method==="file"?"Из файла":""].filter(Boolean).join(" · "),"muted"),t.last_seen_at?el("small","Проверено: "+new Date(t.last_seen_at).toLocaleString("ru-RU"),"muted"):null);
+   const node=add(el("div",null,"tender-title"),resultLink(t.url,t.title)||el("span",t.title),el("small",[t.external_id,t.reference_no,t.notice_type,t.ingest_method==="file"?"Из файла":""].filter(Boolean).join(" · "),"muted"),t.last_seen_at?el("small","Получено: "+new Date(t.last_seen_at).toLocaleString("ru-RU"),"muted"):null);
+   if(t.origin_name){
+     node.append(el("small","Исходная площадка: "+t.origin_name,"muted"));
+     if(t.origin_url){const original=resultLink(t.origin_url,"Открыть оригинал (ссылка из агрегатора)");if(original)node.append(original)}
+     node.append(el("small",t.origin_checked_at?"Сведения из агрегатора на "+new Date(t.origin_checked_at).toLocaleString("ru-RU")+"; сверить в оригинале.":"Подробная карточка ещё не получена.","muted"))
+   }
    if(t.description)node.append(add(el("details",null,"tender-details"),el("summary","Позиции и описание"),el("p",t.description,"break")));
    return node
  };

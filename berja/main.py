@@ -208,12 +208,14 @@ def dictionary_preview(data:TenderPreview):
 
 @app.get('/api/tender-sources')
 def tender_sources():
+    from berja.source_registry import source_profile
     with db() as conn:
-        return conn.execute("""SELECT s.*, (SELECT count(*) FROM tenders t WHERE t.source_id=s.id) AS tender_count,
+        rows=conn.execute("""SELECT s.*, (SELECT count(*) FROM tenders t WHERE t.source_id=s.id) AS tender_count,
             j.id AS job_id,j.status AS job_status,j.finished_at,j.error,j.report
             FROM tender_sources s LEFT JOIN LATERAL (
               SELECT * FROM tender_jobs WHERE source_id=s.id ORDER BY id DESC LIMIT 1
             ) j ON true ORDER BY region,name""").fetchall()
+    return [{**row,**source_profile(row)} for row in rows]
 
 class TenderSchedule(BaseModel):
     enabled:bool
