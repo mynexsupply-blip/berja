@@ -244,6 +244,12 @@ def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambd
                 report["details_fetched"]+=1
             except DiagnosticProblem as exc:
                 if exc.code=="SEARCH_DISABLED":raise
+                if exc.code=="BAD_SOURCE_URL":
+                    event(report,problem("ORIGIN_LINK_MISSING",
+                        "TenderInfo не предоставил проверяемую ссылку на первоисточник для этой карточки.",
+                        "Карточка остаётся в результатах как запись агрегатора; проверьте её на TenderInfo."),
+                        row["url"],severity="warning")
+                    continue
                 event(report,exc,row["url"])
                 if exc.http_status in (401,403,429,503) or exc.code in {"TIME_LIMIT","ROBOTS_BLOCKED","ROBOTS_FORMAT"}:
                     break
