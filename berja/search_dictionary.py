@@ -2,6 +2,7 @@
 import re
 import unicodedata
 from collections import defaultdict
+from berja.tender_taxonomy import BRAND_VARIANTS, PROCUREMENT_GROUPS
 
 GROUPS={
  "Горная и карьерная техника": ["mining equipment","haul truck","haul trucks","карьерный самосвал","карьерные самосвалы","карьерных самосвалов","горно-шахтное оборудование","карьерная техника","kon texnikasi","kon samosvali","карьер самосвали","矿山设备"],
@@ -124,5 +125,12 @@ def vocabulary(conn):
     if enabled.intersection({'Буровые станки DTH','Буровые станки RC'}):
         result.extend({'kind':'category_generic','term':t,'weight':45} for t in GENERIC_DRILLS)
     from berja.knowledge import search_terms
+    # Owner-approved procurement terms stay active independently of catalog switches.
+    for group, terms in PROCUREMENT_GROUPS.items():
+        result.extend({"kind":"category","term":term,"weight":65,"category":group}
+                      for term in terms)
+    for brand, variants in BRAND_VARIANTS.items():
+        result.extend({"kind":"brand","term":term,"weight":35,"brand":brand}
+                      for term in variants)
     result.extend(search_terms(conn,enabled))
     return result

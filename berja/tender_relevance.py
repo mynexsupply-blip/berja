@@ -6,6 +6,7 @@ globally modifies a supplier's catalogue.
 """
 from heapq import nsmallest
 from berja.search_dictionary import Matcher, norm, vocabulary
+from berja.tender_taxonomy import OUT_OF_SCOPE_TERMS, PROCUREMENT_GROUPS, RENTAL_TERMS, SIDE_CUTTER_CONTEXT, SIDE_CUTTER_TERMS
 
 PRIORITIES = ("high", "promising", "review", "no_match", "rejected")
 INTERESTING = frozenset(("high", "promising", "review"))
@@ -13,7 +14,22 @@ GENERIC_CATEGORY = "Запасные части и комплектующие"
 MAX_OFFSET = 10000
 
 
-def classify(hits, decision=None):
+def _has_phrase(text, phrases):
+    normalized = " " + norm(text) + " "
+    return any(" " + norm(phrase) + " " in normalized for phrase in phrases)
+
+
+def exclusion_reason(text):
+    if _has_phrase(text, RENTAL_TERMS):
+        return "excluded_rental"
+    if _has_phrase(text, OUT_OF_SCOPE_TERMS):
+        return "excluded_scope"
+    if _has_phrase(text, SIDE_CUTTER_TERMS) and not _has_phrase(text, SIDE_CUTTER_CONTEXT):
+        return "standalone_side_cutter"
+    return ""
+
+
+def classify(hits, decision=None, text=""):
     score = max((h["weight"] for h in hits), default=0)
     categories = sorted({h["category"] for h in hits if h.get("category")})
     specific = any(h["weight"] >= 55 and (
@@ -21,10 +37,13 @@ def classify(hits, decision=None):
         or h.get("kind") == "knowledge_term" and h.get("category") != GENERIC_CATEGORY
         and bool(h.get("category"))
     ) for h in hits)
+    excluded = exclusion_reason(text)
     if decision == "unsuitable":
         priority, reason = "rejected", "manual_reject"
     elif decision == "suitable":
         priority, reason = "high", "manual_suitable"
+    elif excluded:
+        priority, reason = "no_match", excluded
     elif score >= 80:
         priority, reason = "high", "strong_identity"
     elif score >= 65 or specific:
@@ -54,8 +73,8 @@ def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
     conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
     terms = vocabulary(conn)
     matcher = Matcher(terms)
-    categories = [r["name"] for r in conn.execute(
-        "SELECT name FROM categories WHERE enabled ORDER BY priority DESC,name").fetchall()]
+    categories = sorted({r["name"] for r in conn.execute(
+        "SELECT name FROM categories WHERE enabled").fetchall()} | set(PROCUREMENT_GROUPS))
     pattern = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     counts = dict.fromkeys(PRIORITIES, 0)
     manually_suitable = 0
@@ -87,7 +106,8 @@ def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
                 (include_disabled,source_id,source_id,scope,scope,scope,*([pattern]*5)))
             for sequence, row in enumerate(cur):
                 scanned += 1
-                match = classify(matcher.match(row["title"]+" "+row["description"]),row["decision"])
+                text = row["title"]+" "+row["description"]
+                match = classify(matcher.match(text),row["decision"],text)
                 if category and category not in match["categories"]:
                     continue
                 tier=match["priority"]

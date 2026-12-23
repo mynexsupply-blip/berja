@@ -331,7 +331,7 @@ async function dictionaryView(token){
 
 let tenderScope="all",tenderIncludeDisabled=false,tenderPriority="relevant",tenderCategory="",tenderSource="",tenderSort="priority";
 const priorityNames={high:"Высокий приоритет",promising:"Перспективные",review:"На анализ",no_match:"Без совпадений",rejected:"Не подходят"};
-const priorityReasons={manual_reject:"Отмечено вами как неподходящее",manual_suitable:"Подтверждено вами",strong_identity:"Модель / артикул из справочника",specific_match:"Совпадение по номенклатуре",ambiguous_match:"Бренд, общий термин или неоднозначный номер",no_match:"В справочнике пока нет совпадений"};
+const priorityReasons={manual_reject:"Отмечено вами как неподходящее",manual_suitable:"Подтверждено вами",strong_identity:"Модель / артикул из справочника",specific_match:"Совпадение по номенклатуре",ambiguous_match:"Бренд, общий термин или неоднозначный номер",no_match:"В справочнике пока нет совпадений",excluded_rental:"Аренда и техника под работы исключены по настройке поиска",excluded_scope:"Категория исключена по настройке поиска",standalone_side_cutter:"«Бокорезы» без контекста ковша, отвала или экскаватора"};
 function tenderJobInfo(j){
  if(!j.job_status&&!j.status)return el("span","Не запускался","muted");
  const r=j.report||{},status=j.job_status||j.status,box=el("div",null,"tender-job");
