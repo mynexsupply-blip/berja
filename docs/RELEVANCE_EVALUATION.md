@@ -18,17 +18,19 @@ UTF-8 CSV с заголовком (его можно получить кнопк
 
 ```csv
 case_id,label,rank,priority,score,source,feedback,title,url
-sample-001,suitable,1,high,UZEX Etender,
-sample-002,unsuitable,2,review,Hayot,
-sample-003,uncertain,3,no_match,TenderInfo,
+sample-001,suitable,1,high,100,UZEX Etender,,Example item,https://example.invalid/1
+sample-002,unsuitable,2,review,55,Hayot,,Example item,https://example.invalid/2
+sample-003,uncertain,3,no_match,0,TenderInfo,,Example item,https://example.invalid/3
 ```
 
-- `case_id`: уникальный локальный псевдоним, псевдоним, если файл будут кому-то передавать.
+- `case_id`: экспорт содержит внутренний ID BERJA для связи оценки с карточкой; храните файл локально, замените ID псевдонимом перед передачей.
 - `label`: `suitable`/`relevant`, `unsuitable`/`irrelevant` или `uncertain`/`unknown`/`skip`.
 - `rank`: позиция в одном снимке BERJA, начиная с 1. Не переиспользовать номер для нескольких карточек.
 - `priority`: алгоритмический приоритет из снимка: `high`, `promising`, `review`, `no_match`, `rejected`.
-- `score`: вес совпадения BERJA; справочное поле для разбора ошибок, в расчёте метрик не используется.\n- `source`: короткое имя источника для диагностической разбивки.
-- `feedback`: оставить пустым, если ручное решение в BERJA не применялось; непустые значения исключаются.\n- `title` и `url`: дополнительные поля экспорта, нужны для просмотра карточки; они остаются только в локальном файле.
+- `score`: вес совпадения BERJA; справочное поле для разбора ошибок, в расчёте метрик не используется.
+- `source`: короткое имя источника для диагностической разбивки.
+- `feedback`: оставить пустым, если ручное решение в BERJA не применялось; непустые значения исключаются.
+- `title` и `url`: дополнительные поля экспорта, нужны для просмотра карточки; они остаются только в локальном файле.
 
 Запуск локально:
 
