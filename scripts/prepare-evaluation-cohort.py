@@ -35,8 +35,9 @@ def load_exports(paths, mode):
                 columns = current_columns
             elif current_columns != columns:
                 raise ValueError(f"{path}: CSV columns do not match other input files")
-            required = {"case_id", "rank", "priority", "source", "feedback",
-                        "ai_decision", "ai_evaluated_at", "ai_policy_updated_at", "label"}
+            required = {"case_id", "rank", "priority", "source", "feedback", "label"}
+            if mode == "ai":
+                required.update({"ai_decision", "ai_evaluated_at", "ai_policy_updated_at"})
             missing = required - set(current_columns)
             if missing:
                 raise ValueError(f"{path}: missing columns: " + ", ".join(sorted(missing)))
