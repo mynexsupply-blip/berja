@@ -113,9 +113,9 @@ OUT_OF_SCOPE_TERMS = (
     "agricultural machinery", "agricultural equipment", "farm machinery", "tractor",
     "qishloq xo'jaligi texnikasi", "qishloq xo'jaligi mashinasi",
     "шины", "покрышки", "автошины", "tire", "tires", "tyre", "tyres", "shina",
-    "гсм", "горюче-смазочные материалы", "дизельное топливо", "бензин", "топливо",
-    "fuel", "diesel fuel", "gasoline", "lubricants", "yoqilg'i",
-    "yoqilg'i moylash materiallari",
+    "гсм", "горюче-смазочные материалы", "дизельное топливо", "бензин",
+    "fuel supply", "fuel procurement", "diesel fuel", "gasoline", "lubricants",
+    "yoqilg'i yetkazib berish", "yoqilg'i mahsulotlari",
 )
 SIDE_CUTTER_TERMS = ("бокорез", "бокорезы", "side cutter", "side cutters")
 SIDE_CUTTER_CONTEXT = (

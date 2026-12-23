@@ -19,12 +19,35 @@ def _has_phrase(text, phrases):
     return any(" " + norm(phrase) + " " in normalized for phrase in phrases)
 
 
+def _nearby_side_cutter_context(text):
+    words = norm(text).split()
+
+    def spans(phrases):
+        result = []
+        for phrase in phrases:
+            tokens = norm(phrase).split()
+            if not tokens:
+                continue
+            for start in range(len(words) - len(tokens) + 1):
+                if words[start:start + len(tokens)] == tokens:
+                    result.append((start, start + len(tokens) - 1))
+        return result
+
+    cutters = spans(SIDE_CUTTER_TERMS)
+    contexts = spans(SIDE_CUTTER_CONTEXT)
+    return any(
+        max(0, max(context_start - cutter_end - 1, cutter_start - context_end - 1)) <= 5
+        for cutter_start, cutter_end in cutters
+        for context_start, context_end in contexts
+    )
+
+
 def exclusion_reason(text):
     if _has_phrase(text, RENTAL_TERMS):
         return "excluded_rental"
     if _has_phrase(text, OUT_OF_SCOPE_TERMS):
         return "excluded_scope"
-    if _has_phrase(text, SIDE_CUTTER_TERMS) and not _has_phrase(text, SIDE_CUTTER_CONTEXT):
+    if _has_phrase(text, SIDE_CUTTER_TERMS) and not _nearby_side_cutter_context(text):
         return "standalone_side_cutter"
     return ""
 
