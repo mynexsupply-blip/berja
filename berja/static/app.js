@@ -479,7 +479,7 @@ async function tenderView(token){
  const templateLink=el("a","Скачать CSV-шаблон");templateLink.href="/api/tender-import-template";templateLink.download="berja-tenders.csv";
  const fileReport=el("div");
  const upload=button("Импортировать закупки",async()=>{
-   if(!fileSource.value||!tenderFile.files.length){notify("Выберите площадку и файл");return}
+   if(!fileSource.value){notify("Выберите площадку для импорта");return}if(!tenderFile.files.length){notify("Выберите подготовленный CSV или XLSX со списком закупок");return}
    upload.disabled=true;fileReport.replaceChildren(el("p","Проверяем и сохраняем список…","muted"));
    const sourceId=fileSource.value;
    const form=new FormData();form.append("file",tenderFile.files[0]);
@@ -494,7 +494,7 @@ async function tenderView(token){
  },"primary");
  upload.disabled=!fileSources.length;
  const fileImport=add(el("section",null,"surface result-section"),el("h2","Импорт списка закупок"),
-   el("p","CSV или XLSX с номером, названием и ссылкой на лот. Выберите исходную площадку; ссылки должны вести на неё. До 2 000 строк и 5 МБ. Импорт выполняется локально; статус закупки не подтверждается.","muted"),
+   el("p","Ручная загрузка уже подготовленного CSV/XLSX со списком закупок, номером, названием и ссылкой на лот. Это не запускает сбор площадки. Для оценки релевантности скачайте «CSV для оценки» выше — сюда его загружать не нужно. До 2 000 строк и 5 МБ.","muted"),
    templateLink,add(el("div",null,"row tender-filter"),fileSource,tenderFile,upload),fileReport);
  if(!fileSources.length)fileImport.append(el("p","Включите поиск хотя бы на одной площадке ниже.","muted"));
  const scope=select([["all","Все сохранённые"],["open","Подтверждённо открытые"],["deadline","Срок не истёк (вкл. неизвестный статус)"]],tenderScope,"Срок и статус");
