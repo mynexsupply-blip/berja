@@ -221,6 +221,11 @@ def persist(conn, source_id, data, report):
             "published_on","deadline_on","deadline_local_time","origin_name","origin_url",
             "budget_amount","budget_currency","buyer_region")
     dates={"published_on","deadline_on"}
+    ai_policy=conn.execute("SELECT enabled,minimum_match_weight FROM tender_ai_policy WHERE id=1").fetchone()
+    ai_matcher=None
+    if ai_policy and ai_policy["enabled"]:
+        from berja.search_dictionary import Matcher,vocabulary
+        ai_matcher=Matcher(vocabulary(conn))
     for row in data:
         existing = conn.execute("SELECT * FROM tenders WHERE source_id=%s AND external_id=%s FOR UPDATE",
                                 (source_id,row["external_id"])).fetchone()
@@ -230,6 +235,7 @@ def persist(conn, source_id, data, report):
             report["partial"]=True
             continue
         values = tuple(row.get(k,existing[k] if existing else None if k in dates else "") for k in keys)
+        ai_candidate=bool(ai_matcher and row.get("track") and max((h["weight"] for h in ai_matcher.match((row.get("title") or "")+" "+(row.get("description") or ""))),default=0)>=ai_policy["minimum_match_weight"])
         checked=row.get("origin_checked_at",existing["origin_checked_at"] if existing else None)
         detail_checked=row.get("detail_checked_at",existing["detail_checked_at"] if existing else None)
         if not existing:
@@ -240,10 +246,17 @@ def persist(conn, source_id, data, report):
                 VALUES(%s,%s,{','.join(['%s']*len(keys))},now(),'collector',%s,%s)""",
                 (source_id,row["external_id"],*values,checked,detail_checked))
             report["inserted"] += 1
+            if ai_candidate:
+                from berja.tender_ai import queue
+                tender_id=conn.execute("SELECT id FROM tenders WHERE source_id=%s AND external_id=%s",(source_id,row["external_id"])).fetchone()["id"]
+                queue(conn,tender_id)
         elif existing["ingest_method"]!="collector" or any(existing[k] != v for k,v in zip(keys,values)):
             conn.execute(f"""UPDATE tenders SET {','.join(k+'=%s' for k in keys)},
                 updated_at=now(),last_seen_at=now(),ingest_method='collector',origin_checked_at=%s,detail_checked_at=%s WHERE id=%s""",(*values,checked,detail_checked,existing["id"]))
             report["updated"] += 1
+            if ai_candidate:
+                from berja.tender_ai import queue
+                queue(conn,existing["id"])
         else:
             conn.execute("UPDATE tenders SET last_seen_at=now(),origin_checked_at=%s,detail_checked_at=%s WHERE id=%s",(checked,detail_checked,existing["id"]))
             report["unchanged"] += 1

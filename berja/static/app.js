@@ -134,7 +134,7 @@ async function render(){const key=location.hash.slice(1).split("/")[0]||"overvie
 $("#menu").onclick=()=>$("#side").classList.toggle("open");window.addEventListener("hashchange",()=>{offset=0;render()});window.addEventListener("unhandledrejection",e=>{notify(e.reason.message);e.preventDefault()});render();
 
 async function aiSettings(token){
- const data=await api("settings/gemini");const policy=await api("settings/import");if(token!==generation)return;
+ const data=await api("settings/gemini");const policy=await api("settings/import");const tenderPolicy=await api("settings/tender-ai");if(token!==generation)return;
  heading("Интеллектуальный импорт","Управление ассортиментом, фильтрацией и подключением Gemini");
  const card=el("section",null,"surface ai-panel"),form=el("form",null,"ai-form"),status=el("p",data.configured?"Ключ сохранён · соединение ещё не проверено":"API-ключ не задан","muted");
  const key=el("input");key.type="password";key.autocomplete="new-password";key.placeholder=data.configured?"Оставьте пустым, чтобы сохранить текущий ключ":"Введите API-ключ";
@@ -152,6 +152,16 @@ async function aiSettings(token){
  form.onsubmit=async e=>{e.preventDefault();save.disabled=true;try{await api("settings/gemini",{method:"PUT",body:{key:key.value.trim(),model:model.value.trim(),enabled:enabled.checked}});key.value="";notify("Настройки сохранены");render()}catch(e){message.textContent=e.message}finally{save.disabled=false}};
  add(form,add(el("label"),el("span","API-ключ"),add(el("div",null,"ai-key"),key,reveal)),link,add(el("label"),el("span","Модель Gemini"),model,choices),models,el("p","При недоступности сохранённой модели во время импорта BERJA может один раз попробовать стабильную резервную Flash / Flash-Lite. При исчерпании квоты переключения нет.","muted"),add(el("label",null,"ai-toggle"),enabled,el("span","Разрешить анализ публичных сайтов поставщиков")),el("p","Частные Excel и PDF не отправляются. Публичные PDF сайта могут анализироваться Gemini. Проверка доступности модели не выполняет генерацию; тест JSON выполняет один небольшой реальный запрос.","muted"),add(el("div",null,"row"),save,check,generationCheck,clear),quotaLink,message);
  add(card,el("h2","Google Gemini"),status,form);workspace.append(importPolicyPanel(policy),card);
+ const tenderCard=el("section",null,"surface ai-panel");
+ const tenderForm=el("form",null,"ai-form");
+ const tenderEnabled=el("input");tenderEnabled.type="checkbox";tenderEnabled.checked=tenderPolicy.enabled;
+ const minimum=el("input");minimum.type="number";minimum.min="1";minimum.max="100";minimum.value=tenderPolicy.minimum_match_weight;
+ const instruction=el("textarea");instruction.value=tenderPolicy.instruction;instruction.rows=12;instruction.maxLength=10000;
+ const saveTender=el("button","Сохранить правила оценки","primary");saveTender.type="submit";
+ const tenderStatus=el("p",tenderPolicy.enabled?"Автооценка включена для новых и изменившихся лотов с достаточным словарным совпадением.":"Автооценка выключена.","muted");
+ tenderForm.onsubmit=async e=>{e.preventDefault();saveTender.disabled=true;try{await api("settings/tender-ai",{method:"PUT",body:{enabled:tenderEnabled.checked,minimum_match_weight:Number(minimum.value),instruction:instruction.value}});notify("Правила оценки сохранены");render()}catch(err){notify(err.message)}finally{saveTender.disabled=false}};
+ add(tenderForm,add(el("label",null,"ai-toggle"),tenderEnabled,el("span","Включить Gemini как второй этап оценки тендеров")),add(el("label"),el("span","Минимальный вес словарного совпадения"),minimum),add(el("label"),el("span","Техническое задание и правила оценки"),instruction),el("p","Gemini оценивает только словарных кандидатов. Неизменившиеся лоты не пересылаются повторно; исходные закупки не удаляются. Ответы показываются отдельно от вашей ручной оценки.","muted"),saveTender,tenderStatus);
+ add(tenderCard,el("h2","AI-оценка закупок"),tenderForm);workspace.append(tenderCard);
 }
 
 function sourceLink(url){
@@ -329,7 +339,7 @@ async function dictionaryView(token){
  workspace.append(table(["Термин","Тип","Вес","Группа"],d.rows.map(t=>[t.term,t.kind,t.weight,t.category||"—"])));pageControls(workspace,d.rows.length,d.total)
 }
 
-let tenderScope="all",tenderIncludeDisabled=false,tenderPriority="relevant",tenderCategory="",tenderSource="",tenderSort="priority";
+let tenderScope="all",tenderIncludeDisabled=false,tenderPriority="relevant",tenderCategory="",tenderSource="",tenderSort="priority",tenderAiFilter="all";
 const priorityNames={high:"Высокий приоритет",promising:"Перспективные",review:"На анализ",no_match:"Без совпадений",rejected:"Не подходят"};
 const priorityReasons={manual_reject:"Отмечено вами как неподходящее",manual_suitable:"Подтверждено вами",strong_identity:"Модель / артикул из справочника",specific_match:"Совпадение по номенклатуре",ambiguous_match:"Бренд, общий термин или неоднозначный номер",no_match:"В справочнике пока нет совпадений",excluded_rental:"Аренда и техника под работы исключены по настройке поиска",excluded_scope:"Категория исключена по настройке поиска",standalone_side_cutter:"«Бокорезы» без контекста ковша, отвала или экскаватора"};
 function tenderJobInfo(j){
@@ -443,7 +453,7 @@ function downloadEvaluationCsv(rows,startOffset){
 
 async function tenderView(token){
  const params=new URLSearchParams({offset:String(offset),scope:tenderScope,include_disabled:String(tenderIncludeDisabled),
-   q:query,priority:tenderPriority,category:tenderCategory,sort:tenderSort});
+   q:query,priority:tenderPriority,category:tenderCategory,sort:tenderSort,ai:tenderAiFilter});
  if(tenderSource)params.set("source_id",tenderSource);
  const [sources,data]=await Promise.all([
    api("tender-sources"),api("tenders/ranked?"+params)
@@ -505,17 +515,18 @@ async function tenderView(token){
  const filterSources=sources.filter(s=>usable(s)||Number(s.tender_count)>0);
  const source=select([["","Все рабочие площадки"],...filterSources.map(s=>[String(s.id),usable(s)?s.name:s.name+" — сохранённые лоты"])],tenderSource,"Площадка");
  const sorting=select([["priority","Сначала релевантные"],["newest","Сначала новые"],["deadline","Ближайший срок"]],tenderSort,"Сортировка");
+ const aiFilter=select([["all","Любая AI-оценка"],["relevant","Gemini: подходит"],["review","Gemini: проверить"],["irrelevant","Gemini: не подходит"],["unrated","Gemini: ещё не оценивал"]],tenderAiFilter,"Оценка Gemini");
  const apply=()=>{
    query=search.value;tenderScope=scope.value;tenderPriority=priorities.value;tenderCategory=category.value;
-   tenderSource=source.value;tenderSort=sorting.value;offset=0;render()
+   tenderSource=source.value;tenderSort=sorting.value;tenderAiFilter=aiFilter.value;offset=0;render()
  };
- for(const control of [scope,priorities,category,source,sorting])control.onchange=apply;
+ for(const control of [scope,priorities,category,source,sorting,aiFilter])control.onchange=apply;
  search.onkeydown=e=>{if(e.key==="Enter")apply()};
  const showDisabled=el("input");showDisabled.type="checkbox";showDisabled.checked=tenderIncludeDisabled;
  showDisabled.onchange=()=>{tenderIncludeDisabled=showDisabled.checked;apply()};
  const header=add(el("div",null,"tender-rank-filters"),
    add(el("div",null,"row tender-filter"),search,button("Найти",apply,"primary")),
-   add(el("div",null,"rank-selects"),priorities,scope,source,category,sorting));
+   add(el("div",null,"rank-selects"),priorities,scope,source,category,sorting,aiFilter));
  const archiveLabel=add(el("label",null,"source-archive"),showDisabled,el("span","Показать сохранённые закупки выключенных площадок"));
  const formattedDeadline=t=>t.deadline_on?add(el("div"),el("strong",t.deadline_on),t.deadline_local_time?el("small",t.deadline_local_time+" (время источника)","muted"):null):"Не указан";
  const title=t=>{
@@ -553,6 +564,23 @@ async function tenderView(token){
    if(t.categories.length)box.append(el("small",t.categories.join(" · "),"muted"));
    return box
  };
+ const aiCell=t=>{
+   const box=el("div",null,"tender-feedback");
+   const labels={relevant:"Подходит",irrelevant:"Не подходит",review:"Нужна проверка"};
+   if(t.ai_decision){
+     box.append(tag("Gemini: "+(labels[t.ai_decision]||t.ai_decision),t.ai_decision==="relevant"?"good":t.ai_decision==="review"?"warn":t.ai_decision==="irrelevant"?"bad":""));
+     box.append(el("small","Уверенность: "+t.ai_confidence+"% · "+(t.ai_evaluated_at?new Date(t.ai_evaluated_at).toLocaleString("ru-RU"):""),"muted"));
+     if(t.ai_policy_updated_at&&t.ai_evaluated_at&&new Date(t.ai_evaluated_at)<new Date(t.ai_policy_updated_at))box.append(tag("Правила изменены — оценка устарела","warn"));
+     if((t.ai_categories||[]).length)box.append(el("small",t.ai_categories.join(" · "),"muted"));
+     box.append(el("small",t.ai_rationale||"","muted"));
+     for(const quote of (t.ai_evidence||[]))box.append(el("small","«"+quote+"»","break"));
+   }else if(t.ai_status==="failed")box.append(tag("Ошибка Gemini: "+(t.ai_error_code||"AI_ERROR"),"bad"));
+   else if(t.ai_status==="queued"||t.ai_status==="processing")box.append(tag(t.ai_status==="queued"?"Gemini: в очереди":"Gemini: оценивает","warn"));
+   else box.append(tag("Gemini: ещё не оценивал",""));
+   const run=button(t.ai_enabled?(t.ai_decision?"Оценить снова":"Оценить Gemini"):"Включить Gemini в настройках",async()=>{if(!t.ai_enabled){location.hash="ai";return}run.disabled=true;try{await api("tenders/"+t.id+"/ai-evaluate",{method:"POST",body:{}});notify("Лот добавлен в очередь Gemini");setTimeout(render,800)}catch(e){notify(e.message)}finally{run.disabled=false}});
+   box.append(run);
+   return box
+ };
  const feedbackCell=t=>{
    const box=el("div",null,"tender-feedback");
    const setDecision=async decision=>{
@@ -571,10 +599,10 @@ async function tenderView(token){
  };
  const lots=add(el("section",null,"surface result-section ranked-lots"),el("h2","Закупки"),header,archiveLabel,
     el("p",`Найдено: ${data.total} · Проверено по текущему справочнику: ${data.scanned}. Вес совпадения — не вероятность. Статус и срок сверяйте в первоисточнике.`,"muted"),
-    rows.length?table(["Тендер","Площадка / заказчик","Срок / статус","Приоритет","Совпадения","Моя оценка"],rows.map(t=>[
+    rows.length?table(["Тендер","Площадка / заказчик","Срок / статус","Приоритет","Совпадения","Gemini","Моя оценка"],rows.map(t=>[
       title(t),add(el("div"),el("strong",t.source),el("small",t.buyer||"—","muted")),
       add(el("div"),typeof formattedDeadline(t)==="string"?el("span",formattedDeadline(t)):formattedDeadline(t),el("small",t.notice_status||"Статус не указан","muted")),
-      priorityCell(t),evidenceCell(t),feedbackCell(t)
+      priorityCell(t),evidenceCell(t),aiCell(t),feedbackCell(t)
     ])):el("p","Нет закупок по выбранному фильтру. Измените приоритет или другие параметры поиска.","notice"));
  pageControls(lots,rows.length,data.total,data.max_offset);
  if(offset+100>data.max_offset&&offset+rows.length<data.total)lots.append(el("p","Уточните фильтр для просмотра следующих записей.","muted"));

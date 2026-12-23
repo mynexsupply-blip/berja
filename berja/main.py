@@ -206,6 +206,49 @@ def dictionary_preview(data:TenderPreview):
     with db() as conn: hits=match(data.text,vocabulary(conn))
     return {"hits":hits[:100],"score":max((h["weight"] for h in hits),default=0)}
 
+class TenderAIPolicy(BaseModel):
+    enabled:bool=False
+    minimum_match_weight:int=Field(default=45,ge=1,le=100)
+    instruction:str=Field(min_length=20,max_length=10000)
+
+@app.get('/api/settings/tender-ai')
+def get_tender_ai_policy():
+    with db() as conn:
+        row=conn.execute("SELECT enabled,minimum_match_weight,instruction,updated_at FROM tender_ai_policy WHERE id=1").fetchone()
+    return row
+
+@app.put('/api/settings/tender-ai')
+def update_tender_ai_policy(data:TenderAIPolicy,request:Request):
+    if data.enabled:
+        try: configured=ai_settings.load()
+        except (ValueError,OSError): raise HTTPException(503,"Не удалось прочитать настройки Gemini.")
+        if not configured.get("key"):
+            raise HTTPException(409,"Сначала настройте API-ключ Gemini.")
+    instruction=data.instruction.strip()
+    if len(instruction)<20: raise HTTPException(422,"Введите подробные правила оценки.")
+    with db() as conn:
+        row=conn.execute("""UPDATE tender_ai_policy SET enabled=%s,minimum_match_weight=%s,
+            instruction=%s,updated_at=CASE WHEN minimum_match_weight IS DISTINCT FROM %s
+                OR instruction IS DISTINCT FROM %s THEN now() ELSE updated_at END,
+            updated_by=%s WHERE id=1
+            RETURNING enabled,minimum_match_weight,instruction,updated_at""",
+            (data.enabled,data.minimum_match_weight,instruction,data.minimum_match_weight,instruction,request.state.actor)).fetchone()
+        audit(conn,request.state.actor,"update","tender_ai_policy",1,
+              {"enabled":data.enabled,"minimum_match_weight":data.minimum_match_weight})
+        return row
+
+@app.post('/api/tenders/{id}/ai-evaluate',status_code=202)
+def queue_tender_ai_evaluation(id:int,request:Request):
+    with db() as conn:
+        row=conn.execute("""SELECT t.id,p.enabled FROM tenders t JOIN tender_sources s ON s.id=t.source_id
+            CROSS JOIN tender_ai_policy p WHERE t.id=%s AND s.in_scope AND p.id=1 FOR UPDATE OF t""",(id,)).fetchone()
+        if not row: raise HTTPException(404,"Закупка не найдена.")
+        if not row["enabled"]: raise HTTPException(409,"Сначала включите AI-оценку в настройках.")
+        from berja.tender_ai import queue
+        queue(conn,id)
+        audit(conn,request.state.actor,"queue_ai_review","tenders",id,{})
+    return {"tender_id":id,"status":"queued"}
+
 @app.get('/api/tender-sources')
 def tender_sources():
     from berja.source_registry import source_profile
@@ -367,11 +410,12 @@ def tender_ranked(
     priority:Literal['all','relevant','high','promising','review','no_match','rejected','liked']='relevant',
     category:str=Query('',max_length=200),
     sort:Literal['priority','newest','deadline']='priority',
+    ai:Literal['all','relevant','irrelevant','review','unrated']='all',
 ):
     from berja.tender_relevance import ranked_tenders
     with db() as conn:
         return ranked_tenders(conn,offset=offset,scope=scope,q=q,include_disabled=include_disabled,
-            source_id=source_id,priority=priority,category=category,sort=sort)
+            source_id=source_id,priority=priority,category=category,sort=sort,ai=ai)
 
 class TenderFeedback(BaseModel):
     decision:Literal['suitable','unsuitable','clear']

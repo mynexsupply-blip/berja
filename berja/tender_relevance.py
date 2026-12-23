@@ -91,7 +91,7 @@ def classify(hits, decision=None, text=""):
 
 
 def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
-                   priority, category, sort):
+                   priority, category, sort, ai="all"):
     # All statements share one consistent read snapshot (dictionary + lots).
     conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
     terms = vocabulary(conn)
@@ -125,8 +125,12 @@ def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
                         AND t.deadline_on >= (now() AT TIME ZONE 'Asia/Tashkent')::date))
                 AND (t.title ILIKE %s OR t.description ILIKE %s OR t.buyer ILIKE %s
                     OR t.reference_no ILIKE %s OR t.external_id ILIKE %s)
+                AND (%s='all' OR (%s='unrated' AND NOT EXISTS (
+                    SELECT 1 FROM tender_ai_evaluations af WHERE af.tender_id=t.id))
+                    OR (%s IN ('relevant','irrelevant','review') AND EXISTS (
+                    SELECT 1 FROM tender_ai_evaluations af WHERE af.tender_id=t.id AND af.decision=%s)))
                 ORDER BY t.published_on DESC NULLS LAST,t.updated_at DESC,t.id DESC""",
-                (include_disabled,source_id,source_id,scope,scope,scope,*([pattern]*5)))
+                (include_disabled,source_id,source_id,scope,scope,scope,*([pattern]*5),ai,ai,ai,ai))
             for sequence, row in enumerate(cur):
                 scanned += 1
                 text = row["title"]+" "+row["description"]
@@ -160,8 +164,14 @@ def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
     ids=[item[1] for item in selected]
     rows={}
     if ids:
-        full=conn.execute("""SELECT t.*,s.name AS source FROM tenders t
-            JOIN tender_sources s ON s.id=t.source_id WHERE t.id=ANY(%s)""",(ids,)).fetchall()
+        full=conn.execute("""SELECT t.*,s.name AS source,
+            ae.decision AS ai_decision,ae.confidence AS ai_confidence,ae.categories AS ai_categories,
+            ae.rationale AS ai_rationale,ae.evidence AS ai_evidence,ae.evaluated_at AS ai_evaluated_at,
+            aj.status AS ai_status,aj.error_code AS ai_error_code,p.enabled AS ai_enabled,p.updated_at AS ai_policy_updated_at
+            FROM tenders t JOIN tender_sources s ON s.id=t.source_id
+            CROSS JOIN tender_ai_policy p
+            LEFT JOIN tender_ai_evaluations ae ON ae.tender_id=t.id
+            LEFT JOIN tender_ai_jobs aj ON aj.tender_id=t.id WHERE p.id=1 AND t.id=ANY(%s)""",(ids,)).fetchall()
         rows={r["id"]:r for r in full}
     return {"rows":[{**rows[i],**result} for _,i,result in selected],
             "total": total,"scanned":scanned,"counts":counts,"liked":manually_suitable,
