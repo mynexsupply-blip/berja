@@ -329,6 +329,10 @@ def queue_tender_ai_evaluation(id:int,request:Request):
             CROSS JOIN tender_ai_policy p WHERE t.id=%s AND s.in_scope AND p.id=1 FOR UPDATE OF t""",(id,)).fetchone()
         if not row: raise HTTPException(404,"Закупка не найдена.")
         if not row["enabled"]: raise HTTPException(409,"Сначала включите AI-оценку в настройках.")
+        from berja.tender_eligibility import actionable
+        current=conn.execute("SELECT notice_status,deadline_on FROM tenders WHERE id=%s",(id,)).fetchone()
+        if not actionable(current):
+            raise HTTPException(409,"Лот закрыт, отменён или срок подачи уже истёк.")
         from berja.tender_ai import queue
         queue(conn,id)
         audit(conn,request.state.actor,"queue_ai_review","tenders",id,{})

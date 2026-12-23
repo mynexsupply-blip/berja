@@ -223,9 +223,12 @@ def persist(conn, source_id, data, report):
     dates={"published_on","deadline_on"}
     ai_policy=conn.execute("SELECT enabled,minimum_match_weight FROM tender_ai_policy WHERE id=1").fetchone()
     ai_matcher=None
+    ai_rules=[]
     if ai_policy and ai_policy["enabled"]:
         from berja.search_dictionary import Matcher,vocabulary
         ai_matcher=Matcher(vocabulary(conn))
+        from berja.tender_relevance import load_search_rules,exclusion_reason
+        ai_rules=load_search_rules(conn)
     for row in data:
         existing = conn.execute("SELECT * FROM tenders WHERE source_id=%s AND external_id=%s FOR UPDATE",
                                 (source_id,row["external_id"])).fetchone()
@@ -235,7 +238,7 @@ def persist(conn, source_id, data, report):
             report["partial"]=True
             continue
         values = tuple(row.get(k,existing[k] if existing else None if k in dates else "") for k in keys)
-        ai_candidate=bool(ai_matcher and row.get("track") and max((h["weight"] for h in ai_matcher.match((row.get("title") or "")+" "+(row.get("description") or ""))),default=0)>=ai_policy["minimum_match_weight"])
+        ai_candidate=bool(ai_matcher and row.get("track") and not exclusion_reason((row.get("title") or "")+" "+(row.get("description") or ""),ai_rules) and max((h["weight"] for h in ai_matcher.match((row.get("title") or "")+" "+(row.get("description") or ""))),default=0)>=ai_policy["minimum_match_weight"])
         checked=row.get("origin_checked_at",existing["origin_checked_at"] if existing else None)
         detail_checked=row.get("detail_checked_at",existing["detail_checked_at"] if existing else None)
         if not existing:

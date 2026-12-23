@@ -4,8 +4,12 @@ import json
 from berja.ai_settings import load
 from berja.db import db, jsonb
 from berja.gemini import evaluate_tender, GeminiProblem
+from berja.tender_eligibility import actionable
 
 def queue(conn,tender_id):
+    tender=conn.execute("SELECT notice_status,deadline_on FROM tenders WHERE id=%s",(tender_id,)).fetchone()
+    if not tender or not actionable(tender):
+        return False
     conn.execute("""INSERT INTO tender_ai_jobs(tender_id,status,attempts,error_code,enqueued_at,finished_at)
         VALUES(%s,'queued',0,'',now(),NULL)
         ON CONFLICT(tender_id) DO UPDATE SET status='queued',attempts=0,error_code='',
@@ -22,8 +26,8 @@ def process_one():
         settings=conn.execute("SELECT enabled,instruction FROM tender_ai_policy WHERE id=1").fetchone()
         if not settings or not settings["enabled"]:
             return False
-        tender=conn.execute("SELECT id,title,description FROM tenders WHERE id=%s",(tender_id,)).fetchone()
-        if not tender:
+        tender=conn.execute("SELECT id,title,description,notice_status,deadline_on FROM tenders WHERE id=%s",(tender_id,)).fetchone()
+        if not tender or not actionable(tender):
             conn.execute("DELETE FROM tender_ai_jobs WHERE tender_id=%s",(tender_id,))
             return True
         conn.execute("""UPDATE tender_ai_jobs SET status='processing',attempts=attempts+1,error_code='',started_at=now()

@@ -132,7 +132,10 @@ def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
                 f.decision,f.note,f.updated_at AS feedback_at
                 FROM tenders t JOIN tender_sources s ON s.id=t.source_id
                 LEFT JOIN tender_feedback f ON f.tender_id=t.id
-                WHERE s.in_scope AND EXISTS (
+                WHERE s.in_scope
+                AND lower(coalesce(t.notice_status,'')) IN ('','published','revised')
+                AND (t.deadline_on IS NULL OR t.deadline_on >= (now() AT TIME ZONE 'Asia/Tashkent')::date)
+                AND EXISTS (
                     SELECT 1 FROM tender_source_memberships m JOIN tender_sources visible ON visible.id=m.source_id
                     WHERE m.tender_id=t.id AND visible.in_scope AND (%s OR visible.search_enabled)
                     AND (%s::bigint IS NULL OR m.source_id=%s))

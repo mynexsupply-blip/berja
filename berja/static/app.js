@@ -548,7 +548,7 @@ async function tenderView(token){
    el("p","Ручная загрузка уже подготовленного CSV/XLSX со списком закупок, номером, названием и ссылкой на лот. Это не запускает сбор площадки. Для оценки релевантности скачайте «CSV для оценки» выше — сюда его загружать не нужно. До 2 000 строк и 5 МБ.","muted"),
    templateLink,add(el("div",null,"row tender-filter"),fileSource,tenderFile,upload),fileReport);
  if(!fileSources.length)fileImport.append(el("p","Включите поиск хотя бы на одной площадке ниже.","muted"));
- const scope=select([["all","Все сохранённые"],["open","Подтверждённо открытые"],["deadline","Срок не истёк (вкл. неизвестный статус)"]],tenderScope,"Срок и статус");
+ const scope=select([["all","Без закрытых и истёкших"],["open","Подтверждённо открытые"],["deadline","Срок не истёк (вкл. неизвестный статус)"]],tenderScope,"Срок и статус");
  const priorities=select([["relevant","Подходящие и на анализ"],["all","Все закупки"],...Object.entries(priorityNames),["liked","Отмечены вами"]],tenderPriority,"Приоритет закупок");
  const cats=[["","Все категории"],...data.categories.map(c=>[c,c])];
  if(tenderCategory&&!data.categories.includes(tenderCategory))cats.push([tenderCategory,tenderCategory+" (отключена)"]);
