@@ -26,7 +26,7 @@ def process_one():
         settings=conn.execute("SELECT enabled,instruction FROM tender_ai_policy WHERE id=1").fetchone()
         if not settings or not settings["enabled"]:
             return False
-        tender=conn.execute("SELECT id,title,description,notice_status,deadline_on FROM tenders WHERE id=%s",(tender_id,)).fetchone()
+        tender=conn.execute("SELECT id,title,description,buyer,buyer_region,notice_status,deadline_on FROM tenders WHERE id=%s",(tender_id,)).fetchone()
         if not tender or not actionable(tender):
             conn.execute("DELETE FROM tender_ai_jobs WHERE tender_id=%s",(tender_id,))
             return True
@@ -38,7 +38,7 @@ def process_one():
         rules=load_search_rules(conn)
     try:
         config=load()
-        payload={"title":tender["title"],"description":tender["description"]}
+        payload={key:tender[key] for key in ("title","description","buyer","buyer_region")}
         input_hash=hashlib.sha256(json.dumps(payload,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
         policy_payload=[{k:r[k] for k in ("rule_type","group_name","term","category","weight","language","reason_code")} for r in rules]
         policy_hash=hashlib.sha256((instruction+json.dumps(policy_payload,ensure_ascii=False,sort_keys=True)).encode()).hexdigest()
@@ -56,8 +56,8 @@ def process_one():
                 return True
         result=evaluate_tender(config,payload,instruction,matched_rules)
         with db() as conn:
-            latest=conn.execute("SELECT title,description FROM tenders WHERE id=%s FOR UPDATE",(tender_id,)).fetchone()
-            latest_payload={"title":latest["title"],"description":latest["description"]} if latest else None
+            latest=conn.execute("SELECT title,description,buyer,buyer_region FROM tenders WHERE id=%s FOR UPDATE",(tender_id,)).fetchone()
+            latest_payload={key:latest[key] for key in ("title","description","buyer","buyer_region")} if latest else None
             latest_hash=hashlib.sha256(json.dumps(latest_payload,ensure_ascii=False,sort_keys=True).encode()).hexdigest() if latest_payload else ""
             if latest_hash!=input_hash:
                 conn.execute("UPDATE tender_ai_jobs SET status='queued',started_at=NULL,finished_at=NULL WHERE tender_id=%s",(tender_id,))

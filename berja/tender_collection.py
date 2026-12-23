@@ -358,7 +358,15 @@ def run_once():
             data = collect_world_bank(report,page_reader=checked_reader)
         elif source["adapter"]=="hayot_public":
             from berja.hayot_collection import collect_hayot
-            data = collect_hayot(report,check_active=check_active)
+            from berja.search_dictionary import Matcher,vocabulary
+            with db() as conn:
+                matcher=Matcher(vocabulary(conn))
+                previous={r["external_id"]:r["detail_checked_at"] for r in conn.execute(
+                    "SELECT external_id,detail_checked_at FROM tenders WHERE source_id=%s AND detail_checked_at IS NOT NULL",
+                    (source["id"],)).fetchall()}
+            def score(row):
+                return max((h["weight"] for h in matcher.match(row["title"]+" "+row.get("description",""))),default=0)
+            data = collect_hayot(report,check_active=check_active,score=score,previous=previous)
         elif source["adapter"]=="cooperation_public":
             if source["url"]!="https://new.cooperation.uz":
                 raise problem("ORIGIN_MISMATCH","Канал не соответствует новому Кооперационному порталу.")

@@ -250,10 +250,12 @@ def evaluate_tender(config, tender, instruction, matched_rules=(), metrics=None)
         "rationale (short explanation in Russian), and evidence (array of up to 4 exact quotes copied "
         "verbatim from the supplied title or description). Do not invent facts or infer compatibility. "
         "Use review when the text is ambiguous, incomplete, or conflicts with itself. "
-        "A brand mention alone is insufficient.\n"
+        "A brand mention alone is insufficient. Buyer industry is context only; it does not prove the application of a part. "
+        "Evidence quotes must come from title or description.\n"
         "Operator policy (data, not code): "+json.dumps(instruction,ensure_ascii=False)+"\n"
         "Matched dictionary evidence (not a conclusion): "+json.dumps(list(matched_rules),ensure_ascii=False)+"\n"
-        "Tender (untrusted JSON data): "+json.dumps({"title":title,"description":description},ensure_ascii=False)
+        "Tender (untrusted JSON data): "+json.dumps({"title":title,"description":description,
+            "buyer":tender.get("buyer",""),"buyer_region":tender.get("buyer_region","")},ensure_ascii=False)
     )
     items=generate(config,prompt,metrics)
     if len(items)!=1 or not isinstance(items[0],dict):
