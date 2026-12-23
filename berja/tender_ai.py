@@ -29,11 +29,20 @@ def process_one():
         conn.execute("""UPDATE tender_ai_jobs SET status='processing',attempts=attempts+1,error_code='',started_at=now()
             WHERE tender_id=%s""",(tender_id,))
         instruction=settings["instruction"]
+        from berja.search_dictionary import norm
+        from berja.tender_relevance import load_search_rules
+        rules=load_search_rules(conn)
     try:
         config=load()
         payload={"title":tender["title"],"description":tender["description"]}
         input_hash=hashlib.sha256(json.dumps(payload,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
-        policy_hash=hashlib.sha256(instruction.encode()).hexdigest()
+        policy_payload=[{k:r[k] for k in ("rule_type","group_name","term","category","weight","language","reason_code")} for r in rules]
+        policy_hash=hashlib.sha256((instruction+json.dumps(policy_payload,ensure_ascii=False,sort_keys=True)).encode()).hexdigest()
+        normalized=" "+norm(payload["title"]+" "+payload["description"])+" "
+        matched=[{k:r[k] for k in ("rule_type","group_name","term","category","weight","reason_code")}
+                 for r in rules if " "+norm(r["term"])+" " in normalized]
+        order={"exclude":0,"allow":1,"context":2,"include":3}
+        matched_rules=sorted(matched,key=lambda r:(order.get(r["rule_type"],4),-r["weight"]))[:60]
         with db() as conn:
             cached=conn.execute("""SELECT 1 FROM tender_ai_evaluations WHERE tender_id=%s
                 AND input_hash=%s AND policy_hash=%s AND model=%s""",
@@ -41,7 +50,7 @@ def process_one():
             if cached:
                 conn.execute("UPDATE tender_ai_jobs SET status='complete',started_at=NULL,finished_at=now() WHERE tender_id=%s",(tender_id,))
                 return True
-        result=evaluate_tender(config,payload,instruction)
+        result=evaluate_tender(config,payload,instruction,matched_rules)
         with db() as conn:
             latest=conn.execute("SELECT title,description FROM tenders WHERE id=%s FOR UPDATE",(tender_id,)).fetchone()
             latest_payload={"title":latest["title"],"description":latest["description"]} if latest else None

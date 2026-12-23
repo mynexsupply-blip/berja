@@ -2,27 +2,7 @@
 import re
 import unicodedata
 from collections import defaultdict
-from berja.tender_taxonomy import BRAND_VARIANTS, PROCUREMENT_GROUPS
 
-GROUPS={
- "Горная и карьерная техника": ["mining equipment","haul truck","haul trucks","карьерный самосвал","карьерные самосвалы","карьерных самосвалов","горно-шахтное оборудование","карьерная техника","kon texnikasi","kon samosvali","карьер самосвали","矿山设备"],
- "Строительная спецтехника": ["excavator","excavators","bulldozer","wheel loader","motor grader","экскаватор","экскаваторы","экскаватора","экскаваторов","бульдозер","бульдозеры","погрузчик","погрузчики","фронтальный погрузчик","автогрейдер","автогрейдеры","дорожный каток","ekskavator","buldozer","yuklagich","экскаваторлар","挖掘机"],
- "Запасные части и комплектующие": ["spare parts","replacement parts","запчасти","запчастей","запасные части","запасных частей","ehtiyot qismlar","ehtiyot qismlari","эҳтиёт қисмлар","эҳтиёт қисмлари","备件"],
- "Буровые станки DTH": ["DTH drilling rig","down the hole drilling rig","буровой станок DTH","буровые станки DTH","DTH burg'ilash qurilmasi","DTH бурғилаш қурилмаси","潜孔钻机"],
- "Буровые станки RC": ["RC drilling rig","reverse circulation drilling","буровой станок RC","буровые станки RC","бурение с обратной циркуляцией","RC burg'ilash qurilmasi","反循环钻机"],
- "Буровой инструмент": ["DTH hammer","drill bit","drill rod","пневмоударник","пневмоударники","пневмоударников","буровая коронка","буровые коронки","буровых коронок","буровая штанга","буровые штанги","буровой инструмент","бурового инструмента","burg'ilash asboblari","бургилаш асбоблари","бурғилаш асбоблари","钻头"],
- "Компрессорное оборудование": ["air compressor","air compressors","screw compressor","portable compressor","воздушный компрессор","воздушные компрессоры","винтовой компрессор","винтовые компрессоры","винтовых компрессоров","дизельный компрессор","компрессорная установка","havo kompressori","vintli kompressor","ҳаво компрессори","空气压缩机"],
- "Гидравлика и пневматика": ["hydraulic pump","hydraulic cylinder","hydraulic motor","гидронасос","гидронасосы","гидравлический насос","гидроцилиндр","гидроцилиндры","гидромотор","gidravlik nasos","гидравлик насос","液压泵"],
- "Двигатели и трансмиссии": ["diesel engine","diesel engines","transmission","дизельный двигатель","дизельные двигатели","двигатель дизельный","трансмиссия","коробка передач","dizel dvigatel","dizel dvigateli","дизел двигатели","柴油发动机"],
- "Расходные материалы": ["oil filter","fuel filter","масляный фильтр","масляные фильтры","топливный фильтр","топливные фильтры","воздушный фильтр","moy filtri","yonilg'i filtri","havo filtri","滤清器"],
-}
-# Broad terms are intentionally weaker than specific equipment categories.
-BROAD_GROUPS={
- "Горная и карьерная техника":["горная техника","горное оборудование"],
- "Строительная спецтехника":["спецтехника","спецтехники","maxsus texnika"],
- "Компрессорное оборудование":["compressor","compressors","компрессор","компрессоры","компрессора","компрессоров","kompressor","kompressorlar"],
-}
-GENERIC_DRILLS=["буровая установка","буровые установки","буровых установок","drilling rig","drilling rigs","burg'ilash qurilmasi","бурғилаш қурилмаси"]
 APOSTROPHES=str.maketrans({c:"'" for c in "ʻʼ‘’`´"})
 def norm(value):
     value=unicodedata.normalize("NFKC",value).casefold().translate(APOSTROPHES).replace("ё","е")
@@ -116,21 +96,15 @@ def vocabulary(conn):
       ) AS terms WHERE term<>'' ORDER BY weight DESC,term,category,brand LIMIT 10000""").fetchall()
     enabled={r["name"] for r in conn.execute("SELECT name FROM categories WHERE enabled").fetchall()}
     result=[dict(r) for r in rows if len(norm(r["term"]))>=3]
-    for group,terms in GROUPS.items():
-        if group in enabled:
-            result.extend({"kind":"category","term":t,"weight":55,"category":group} for t in terms)
-    for group,terms in BROAD_GROUPS.items():
-        if group in enabled:
-            result.extend({"kind":"category_generic","term":t,"weight":45,"category":group} for t in terms)
-    if enabled.intersection({'Буровые станки DTH','Буровые станки RC'}):
-        result.extend({'kind':'category_generic','term':t,'weight':45} for t in GENERIC_DRILLS)
+    # Search terms and category aliases are editable database rules.
+    for rule in conn.execute("""SELECT group_name,term,category,weight FROM tender_search_rules
+        WHERE enabled AND rule_type='include' ORDER BY id""").fetchall():
+        if len(norm(rule["term"])) < 2:
+            continue
+        is_brand = rule["group_name"] == "Марки техники"
+        result.append({"kind":"brand" if is_brand else "category" if rule["category"] else "knowledge_term",
+                       "term":rule["term"],"weight":rule["weight"],
+                       "category":rule["category"],"brand":rule["term"] if is_brand else ""})
     from berja.knowledge import search_terms
-    # Owner-approved procurement terms stay active independently of catalog switches.
-    for group, terms in PROCUREMENT_GROUPS.items():
-        result.extend({"kind":"category","term":term,"weight":65,"category":group}
-                      for term in terms)
-    for brand, variants in BRAND_VARIANTS.items():
-        result.extend({"kind":"brand","term":term,"weight":35,"brand":brand}
-                      for term in variants)
     result.extend(search_terms(conn,enabled))
     return result

@@ -329,19 +329,60 @@ async function knowledgeView(token){
  pageControls(lots,data.rows.length,data.total);workspace.append(lots);
 }
 
+let tenderRuleOffset=0,editingTenderRuleId=null;
 async function dictionaryView(token){
- const d=await api("search-dictionary?offset="+offset+"&q="+encodeURIComponent(query));if(token!==generation)return;
- heading("Поисковый словарь","Активный ассортимент, подтверждённые артикулы, источники базы знаний и многоязычные термины");
- const search=el("input");search.placeholder="Найти термин";search.value=query;
- workspace.append(add(el("div",null,"row"),search,button("Поиск",()=>{query=search.value;offset=0;render()})));
+ const [d,ruleData]=await Promise.all([
+   api("search-dictionary?offset="+offset+"&q="+encodeURIComponent(query)),
+   api("tender-search-rules?offset="+tenderRuleOffset+"&q="+encodeURIComponent(query))
+ ]);if(token!==generation)return;
+ heading("Поисковый словарь","Термины и правила из базы данных: меняйте охват без выпуска новой версии кода");
+ const search=el("input");search.placeholder="Найти термин или правило";search.value=query;
+ workspace.append(add(el("div",null,"row"),search,button("Поиск",()=>{query=search.value;offset=0;tenderRuleOffset=0;render()})));
  const sample=el("textarea");sample.placeholder="Вставьте текст тендера для проверки";const out=el("div");
- workspace.append(add(el("section",null,"card"),el("h2","Проверка релевантности"),sample,button("Проверить",async()=>{try{const r=await api("search-dictionary/preview",{method:"POST",body:{text:sample.value}});out.replaceChildren(el("p","Максимальный вес совпадения: "+r.score),table(["Термин","Тип","Вес"],r.hits.map(h=>[h.term,h.kind,h.weight])))}catch(e){notify(e.message)}}),out));
- workspace.append(table(["Термин","Тип","Вес","Группа"],d.rows.map(t=>[t.term,t.kind,t.weight,t.category||"—"])));pageControls(workspace,d.rows.length,d.total)
-}
+ workspace.append(add(el("section",null,"card"),el("h2","Проверка словарного поиска"),sample,button("Проверить",async()=>{try{const r=await api("search-dictionary/preview",{method:"POST",body:{text:sample.value}});out.replaceChildren(el("p","Максимальный вес совпадения: "+r.score),r.exclusion_reason?el("p","Исключено: "+r.exclusion_reason,"import-warning"):el("p","Правило исключения не сработало.","muted"),table(["Термин","Тип","Вес","Группа"],r.hits.map(h=>[h.term,h.kind,h.weight,h.category||"—"])))}catch(e){notify(e.message)}}),out));
+ workspace.append(table(["Термин","Тип","Вес","Группа"],d.rows.map(t=>[t.term,t.kind,t.weight,t.category||"—"])));
+ pageControls(workspace,d.rows.length,d.total);
 
+ const typeNames={include:"Искать",exclude:"Исключать",allow:"Разрешённое исключение",context:"Контекст рядом"};
+ const form=el("form",null,"surface result-section");
+ const editingRule=editingTenderRuleId?ruleData.rows.find(r=>r.id===editingTenderRuleId):null;
+ const ruleType=el("select");for(const [v,label] of Object.entries(typeNames)){const o=el("option",label);o.value=v;ruleType.append(o)}
+ if(editingRule)ruleType.value=editingRule.rule_type;
+ const group=el("input");group.placeholder="Группа, например: Промышленные компрессоры";group.required=true;if(editingRule)group.value=editingRule.group_name;
+ const term=el("input");term.placeholder="Фраза или вариант написания";term.required=true;if(editingRule)term.value=editingRule.term;
+ const category=el("input");category.placeholder="Категория для поискового термина (необязательно)";if(editingRule)category.value=editingRule.category;
+ const weight=el("input");weight.type="number";weight.min="0";weight.max="100";weight.value=editingRule?String(editingRule.weight):"65";
+ const language=el("select");for(const [v,label] of [["ru","Русский"],["uz_lat","Узбекский, латиница"],["uz_cyrl","Узбекский, кириллица"],["en","Английский"],["brand","Марка"],["und","Не указано"]]){const o=el("option",label);o.value=v;language.append(o)}if(editingRule)language.value=editingRule.language;
+ const reason=el("input");reason.placeholder="Код причины для исключения, например excluded_repair";if(editingRule)reason.value=editingRule.reason_code;
+ const saveRule=el("button",editingRule?"Сохранить правило":"Добавить правило","primary");saveRule.type="submit";
+ const cancelEdit=editingRule?button("Отмена",()=>{editingTenderRuleId=null;render()}):null;
+ const instruction=el("p","«Разрешённое исключение» отменяет исключение в той же группе. «Контекст рядом» разрешает совпадение только если слова этой группы стоят рядом с исключённым термином. Например, ремонт компрессора можно разрешить внутри группы ремонт.","muted");
+ form.onsubmit=async e=>{e.preventDefault();saveRule.disabled=true;try{
+   await api("tender-search-rules"+(editingRule?"/"+editingRule.id:""),{method:editingRule?"PUT":"POST",body:{rule_type:ruleType.value,group_name:group.value.trim(),term:term.value.trim(),category:category.value.trim(),weight:Number(weight.value),language:language.value,reason_code:reason.value.trim(),enabled:editingRule?editingRule.enabled:true}});
+   editingTenderRuleId=null;term.value="";notify(editingRule?"Правило словаря обновлено":"Правило словаря добавлено");render()
+ }catch(err){notify(err.message)}finally{saveRule.disabled=false}};
+ add(form,el("h2",editingRule?"Изменить правило словаря":"Добавить правило словаря"),add(el("div",null,"rank-selects"),ruleType,group,term,category,weight,language,reason),instruction,saveRule,cancelEdit);
+ workspace.append(form);
+
+ const typeName=r=>typeNames[r.rule_type]||r.rule_type;
+ const rows=ruleData.rows.map(r=>{
+   const edit=button("Изменить",()=>{editingTenderRuleId=r.id;render()});
+   const state=button(r.enabled?"Выключить":"Включить",async()=>{
+     try{await api("tender-search-rules/"+r.id,{method:"PUT",body:{...r,enabled:!r.enabled}});render()}catch(err){notify(err.message)}
+   });
+   const remove=button("Удалить",async()=>{if(!confirm("Удалить правило «"+r.term+"»?"))return;try{await api("tender-search-rules/"+r.id,{method:"DELETE",body:{}});render()}catch(err){notify(err.message)}},"feedback-clear");
+   return [typeName(r),r.group_name,r.term,r.language,r.category||"—",r.weight,add(el("div",null,"tender-action"),tag(r.enabled?"Включено":"Выключено",r.enabled?"good":""),edit,state,remove)]
+ });
+ const ruleBox=add(el("section",null,"surface result-section"),el("h2","Правила отбора и исключения"),el("p","Группы, ключевые слова и исключения хранятся в базе данных. Изменения сразу влияют на словарный поиск; Gemini получит актуальные правила при следующей оценке лота.","muted"),
+   rows.length?table(["Действие","Группа","Термин","Язык","Категория","Вес","Управление"],rows):el("p","Нет правил по фильтру.","empty"));
+ const pager=add(el("div",null,"row"),el("span","Правил: "+ruleData.total,"muted"));
+ if(tenderRuleOffset>0)pager.append(button("Назад",()=>{tenderRuleOffset=Math.max(0,tenderRuleOffset-100);render()}));
+ if(tenderRuleOffset+ruleData.rows.length<ruleData.total)pager.append(button("Далее",()=>{tenderRuleOffset+=100;render()}));
+ ruleBox.append(pager);workspace.append(ruleBox);
+}
 let tenderScope="all",tenderIncludeDisabled=false,tenderPriority="relevant",tenderCategory="",tenderSource="",tenderSort="priority",tenderAiFilter="all";
 const priorityNames={high:"Высокий приоритет",promising:"Перспективные",review:"На анализ",no_match:"Без совпадений",rejected:"Не подходят"};
-const priorityReasons={manual_reject:"Отмечено вами как неподходящее",manual_suitable:"Подтверждено вами",strong_identity:"Модель / артикул из справочника",specific_match:"Совпадение по номенклатуре",ambiguous_match:"Бренд, общий термин или неоднозначный номер",no_match:"В справочнике пока нет совпадений",excluded_rental:"Аренда и техника под работы исключены по настройке поиска",excluded_scope:"Категория исключена по настройке поиска",standalone_side_cutter:"«Бокорезы» без контекста ковша, отвала или экскаватора"};
+const priorityReasons={manual_reject:"Отмечено вами как неподходящее",manual_suitable:"Подтверждено вами",strong_identity:"Модель / артикул из справочника",specific_match:"Совпадение по номенклатуре",ambiguous_match:"Бренд, общий термин или неоднозначный номер",no_match:"В справочнике пока нет совпадений",excluded_rental:"Аренда и техника под работы исключены по настройке поиска",excluded_scope:"Категория исключена по настройке поиска",excluded_repair:"Ремонт исключён; промышленный компрессор или поставка запчастей разрешены словарным исключением",standalone_side_cutter:"«Бокорезы» без контекста ковша, отвала или экскаватора"};
 function tenderJobInfo(j){
  if(!j.job_status&&!j.status)return el("span","Не запускался","muted");
  const r=j.report||{},status=j.job_status||j.status,box=el("div",null,"tender-job");

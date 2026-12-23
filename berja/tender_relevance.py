@@ -6,7 +6,6 @@ globally modifies a supplier's catalogue.
 """
 from heapq import nsmallest
 from berja.search_dictionary import Matcher, norm, vocabulary
-from berja.tender_taxonomy import OUT_OF_SCOPE_TERMS, PROCUREMENT_GROUPS, RENTAL_TERMS, SIDE_CUTTER_CONTEXT, SIDE_CUTTER_TERMS
 
 PRIORITIES = ("high", "promising", "review", "no_match", "rejected")
 INTERESTING = frozenset(("high", "promising", "review"))
@@ -19,7 +18,7 @@ def _has_phrase(text, phrases):
     return any(" " + norm(phrase) + " " in normalized for phrase in phrases)
 
 
-def _nearby_side_cutter_context(text):
+def _nearby_context(text, subjects, contexts):
     words = norm(text).split()
 
     def spans(phrases):
@@ -33,26 +32,43 @@ def _nearby_side_cutter_context(text):
                     result.append((start, start + len(tokens) - 1))
         return result
 
-    cutters = spans(SIDE_CUTTER_TERMS)
-    contexts = spans(SIDE_CUTTER_CONTEXT)
+    left = spans(subjects)
+    right = spans(contexts)
     return any(
-        max(0, max(context_start - cutter_end - 1, cutter_start - context_end - 1)) <= 5
-        for cutter_start, cutter_end in cutters
-        for context_start, context_end in contexts
+        max(0, max(context_start - end - 1, start - context_end - 1)) <= 5
+        for start, end in left
+        for context_start, context_end in right
     )
 
 
-def exclusion_reason(text):
-    if _has_phrase(text, RENTAL_TERMS):
-        return "excluded_rental"
-    if _has_phrase(text, OUT_OF_SCOPE_TERMS):
-        return "excluded_scope"
-    if _has_phrase(text, SIDE_CUTTER_TERMS) and not _nearby_side_cutter_context(text):
-        return "standalone_side_cutter"
+def load_search_rules(conn):
+    return [dict(row) for row in conn.execute("""SELECT id,rule_type,group_name,term,category,weight,
+        language,reason_code FROM tender_search_rules WHERE enabled ORDER BY id""").fetchall()]
+
+
+def exclusion_reason(text, rules=()):
+    groups = {}
+    for rule in rules:
+        if rule["rule_type"] in ("exclude", "allow", "context"):
+            groups.setdefault(rule["group_name"], {}).setdefault(rule["rule_type"], []).append(rule)
+
+    normalized = " " + norm(text) + " "
+    for group, parts in groups.items():
+        exclusions = parts.get("exclude", [])
+        matching = [rule for rule in exclusions if " " + norm(rule["term"]) + " " in normalized]
+        if not matching:
+            continue
+        contexts = parts.get("context", [])
+        if contexts and _nearby_context(text, [r["term"] for r in matching],
+                                        [r["term"] for r in contexts]):
+            continue
+        if any(" " + norm(rule["term"]) + " " in normalized
+               for rule in parts.get("allow", [])):
+            continue
+        return matching[0]["reason_code"] or "excluded_scope"
     return ""
 
-
-def classify(hits, decision=None, text=""):
+def classify(hits, decision=None, text="", search_rules=()):
     score = max((h["weight"] for h in hits), default=0)
     categories = sorted({h["category"] for h in hits if h.get("category")})
     specific = any(h["weight"] >= 55 and (
@@ -60,7 +76,7 @@ def classify(hits, decision=None, text=""):
         or h.get("kind") == "knowledge_term" and h.get("category") != GENERIC_CATEGORY
         and bool(h.get("category"))
     ) for h in hits)
-    excluded = exclusion_reason(text)
+    excluded = exclusion_reason(text,search_rules)
     if decision == "unsuitable":
         priority, reason = "rejected", "manual_reject"
     elif decision == "suitable":
@@ -96,8 +112,10 @@ def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
     conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
     terms = vocabulary(conn)
     matcher = Matcher(terms)
+    search_rules = load_search_rules(conn)
     categories = sorted({r["name"] for r in conn.execute(
-        "SELECT name FROM categories WHERE enabled").fetchall()} | set(PROCUREMENT_GROUPS))
+        "SELECT name FROM categories WHERE enabled").fetchall()} |
+        {r["category"] for r in search_rules if r["rule_type"]=="include" and r["category"]})
     pattern = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     counts = dict.fromkeys(PRIORITIES, 0)
     manually_suitable = 0
@@ -134,7 +152,7 @@ def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
             for sequence, row in enumerate(cur):
                 scanned += 1
                 text = row["title"]+" "+row["description"]
-                match = classify(matcher.match(text),row["decision"],text)
+                match = classify(matcher.match(text),row["decision"],text,search_rules)
                 if category and category not in match["categories"]:
                     continue
                 tier=match["priority"]
