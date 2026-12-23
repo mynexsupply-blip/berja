@@ -434,7 +434,7 @@ function downloadEvaluationCsv(rows,startOffset){
  const lines=[columns.join(","),...rows.map((t,index)=>[
    t.id,"",startOffset+index+1,t.priority,t.score,t.source,t.feedback||"",t.title,t.url
  ].map(evaluationCsvCell).join(","))];
- const blob=new Blob(["\\uFEFF"+lines.join("\\r\\n")],{type:"text/csv;charset=utf-8"});
+ const blob=new Blob([String.fromCharCode(0xFEFF)+lines.join(String.fromCharCode(13,10))],{type:"text/csv;charset=utf-8"});
  const href=URL.createObjectURL(blob),link=el("a");
  link.href=href;link.download="berja-ranking-sample-"+(startOffset+1)+"-"+(startOffset+rows.length)+".csv";
  document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(href),0);

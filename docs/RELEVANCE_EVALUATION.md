@@ -23,7 +23,7 @@ sample-002,unsuitable,2,review,Hayot,
 sample-003,uncertain,3,no_match,TenderInfo,
 ```
 
-- `case_id`: уникальный локальный псевдоним, не оригинальный ID закупки.
+- `case_id`: уникальный локальный псевдоним, псевдоним, если файл будут кому-то передавать.
 - `label`: `suitable`/`relevant`, `unsuitable`/`irrelevant` или `uncertain`/`unknown`/`skip`.
 - `rank`: позиция в одном снимке BERJA, начиная с 1. Не переиспользовать номер для нескольких карточек.
 - `priority`: алгоритмический приоритет из снимка: `high`, `promising`, `review`, `no_match`, `rejected`.
