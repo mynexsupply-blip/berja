@@ -358,6 +358,8 @@ def run_once():
     enqueue_due()
     from berja.tender_collection import run_once as collect_one
     if collect_one(): return True
+    from berja.tender_ai import process_one as evaluate_one
+    if evaluate_one(): return True
     job=claim()
     if not job: return False
     report=new_report()

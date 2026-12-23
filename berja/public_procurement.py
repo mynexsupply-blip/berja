@@ -173,8 +173,16 @@ def parse_tenderinfo_detail(raw,row):
             deadline_time=m[2] or ""
         except ValueError:
             pass
-    return dict(origin_url=link,origin_checked_at=datetime.now(timezone.utc),reference_no=row["external_id"],
-                deadline_on=deadline,deadline_local_time=deadline_time)
+    out=dict(origin_url=link,origin_checked_at=datetime.now(timezone.utc),
+             detail_checked_at=datetime.now(timezone.utc),reference_no=row["external_id"])
+    # A missing date must not erase a previously observed full deadline.
+    if deadline:
+        out.update(deadline_on=deadline,deadline_local_time=deadline_time)
+    from berja.procurement_lifecycle import terminal_status
+    status=terminal_status(data.get("Holati") or data.get("Status") or data.get("Статус"))
+    if status:
+        out["notice_status"]=status
+    return out
 
 
 def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambda row:0,previous=None,origin=None):
@@ -244,6 +252,12 @@ def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambd
                 report["details_fetched"]+=1
             except DiagnosticProblem as exc:
                 if exc.code=="SEARCH_DISABLED":raise
+                if exc.code=="BAD_SOURCE_URL":
+                    event(report,problem("ORIGIN_LINK_MISSING",
+                        "TenderInfo не предоставил проверяемую ссылку на первоисточник для этой карточки.",
+                        "Карточка остаётся в результатах как запись агрегатора; проверьте её на TenderInfo."),
+                        row["url"],severity="warning")
+                    continue
                 event(report,exc,row["url"])
                 if exc.http_status in (401,403,429,503) or exc.code in {"TIME_LIMIT","ROBOTS_BLOCKED","ROBOTS_FORMAT"}:
                     break

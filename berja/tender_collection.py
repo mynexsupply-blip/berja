@@ -19,7 +19,7 @@ FIELDS = ("id,notice_type,notice_status,project_ctry_name,project_id,project_nam
 PAGE_SIZE = 1000
 MAX_PAGES = 20
 MAX_SECONDS = 240
-ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja", "shaffof_public"}
+ADAPTERS = {"world_bank", "hayot_public", "tenderinfo_public", "etender_public", "tanlo_public", "tenderinfo_xarid", "tenderinfo_ebirja", "shaffof_public", "cooperation_public"}
 ACTIVE_STATUSES = {"published", "revised"}
 NOTICE_TYPES = {"invitation for bids", "request for bids", "request for quotations",
                 "request for expression of interest", "request for expressions of interest",
@@ -221,6 +221,14 @@ def persist(conn, source_id, data, report):
             "published_on","deadline_on","deadline_local_time","origin_name","origin_url",
             "budget_amount","budget_currency","buyer_region")
     dates={"published_on","deadline_on"}
+    ai_policy=conn.execute("SELECT enabled,minimum_match_weight FROM tender_ai_policy WHERE id=1").fetchone()
+    ai_matcher=None
+    ai_rules=[]
+    if ai_policy and ai_policy["enabled"]:
+        from berja.search_dictionary import Matcher,vocabulary
+        ai_matcher=Matcher(vocabulary(conn))
+        from berja.tender_relevance import load_search_rules,exclusion_reason
+        ai_rules=load_search_rules(conn)
     for row in data:
         existing = conn.execute("SELECT * FROM tenders WHERE source_id=%s AND external_id=%s FOR UPDATE",
                                 (source_id,row["external_id"])).fetchone()
@@ -229,7 +237,12 @@ def persist(conn, source_id, data, report):
             invalid(report,"DUPLICATE_CONFLICT")
             report["partial"]=True
             continue
+        # Aggregator summaries always carry an empty status; this is missing
+        # evidence and must never reopen an explicitly closed saved procedure.
+        if existing and not row.get("notice_status") and existing["notice_status"]:
+            row={**row,"notice_status":existing["notice_status"]}
         values = tuple(row.get(k,existing[k] if existing else None if k in dates else "") for k in keys)
+        ai_candidate=bool(ai_matcher and row.get("track") and not exclusion_reason((row.get("title") or "")+" "+(row.get("description") or ""),ai_rules) and max((h["weight"] for h in ai_matcher.match((row.get("title") or "")+" "+(row.get("description") or ""))),default=0)>=ai_policy["minimum_match_weight"])
         checked=row.get("origin_checked_at",existing["origin_checked_at"] if existing else None)
         detail_checked=row.get("detail_checked_at",existing["detail_checked_at"] if existing else None)
         if not existing:
@@ -240,10 +253,17 @@ def persist(conn, source_id, data, report):
                 VALUES(%s,%s,{','.join(['%s']*len(keys))},now(),'collector',%s,%s)""",
                 (source_id,row["external_id"],*values,checked,detail_checked))
             report["inserted"] += 1
+            if ai_candidate:
+                from berja.tender_ai import queue
+                tender_id=conn.execute("SELECT id FROM tenders WHERE source_id=%s AND external_id=%s",(source_id,row["external_id"])).fetchone()["id"]
+                queue(conn,tender_id)
         elif existing["ingest_method"]!="collector" or any(existing[k] != v for k,v in zip(keys,values)):
             conn.execute(f"""UPDATE tenders SET {','.join(k+'=%s' for k in keys)},
                 updated_at=now(),last_seen_at=now(),ingest_method='collector',origin_checked_at=%s,detail_checked_at=%s WHERE id=%s""",(*values,checked,detail_checked,existing["id"]))
             report["updated"] += 1
+            if ai_candidate:
+                from berja.tender_ai import queue
+                queue(conn,existing["id"])
         else:
             conn.execute("UPDATE tenders SET last_seen_at=now(),origin_checked_at=%s,detail_checked_at=%s WHERE id=%s",(checked,detail_checked,existing["id"]))
             report["unchanged"] += 1
@@ -338,7 +358,28 @@ def run_once():
             data = collect_world_bank(report,page_reader=checked_reader)
         elif source["adapter"]=="hayot_public":
             from berja.hayot_collection import collect_hayot
-            data = collect_hayot(report,check_active=check_active)
+            from berja.search_dictionary import Matcher,vocabulary
+            with db() as conn:
+                matcher=Matcher(vocabulary(conn))
+                previous={r["external_id"]:r["detail_checked_at"] for r in conn.execute(
+                    "SELECT external_id,detail_checked_at FROM tenders WHERE source_id=%s AND detail_checked_at IS NOT NULL",
+                    (source["id"],)).fetchall()}
+            def score(row):
+                return max((h["weight"] for h in matcher.match(row["title"]+" "+row.get("description",""))),default=0)
+            data = collect_hayot(report,check_active=check_active,score=score,previous=previous)
+        elif source["adapter"]=="cooperation_public":
+            if source["url"]!="https://new.cooperation.uz":
+                raise problem("ORIGIN_MISMATCH","Канал не соответствует новому Кооперационному порталу.")
+            from berja.cooperation_collection import collect_cooperation
+            from berja.search_dictionary import Matcher,vocabulary
+            with db() as conn:
+                matcher=Matcher(vocabulary(conn))
+                previous={r["external_id"]:r["detail_checked_at"] for r in conn.execute(
+                    "SELECT external_id,detail_checked_at FROM tenders WHERE source_id=%s AND detail_checked_at IS NOT NULL",
+                    (job["source_id"],)).fetchall()}
+            def score(row):
+                return max((h["weight"] for h in matcher.match(row["title"])),default=0)
+            data=collect_cooperation(report,check_active=check_active,score=score,previous=previous)
         elif source["adapter"]=="etender_public":
             from berja.etender_collection import collect_etender
             from berja.search_dictionary import Matcher,vocabulary

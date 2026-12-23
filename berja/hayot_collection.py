@@ -107,7 +107,8 @@ def parse_listing(raw, section, page, today, report):
     return rows,next_url
 
 
-def collect_hayot(report, *, check_active=lambda:None, reader=None, now=None):
+def collect_hayot(report, *, check_active=lambda:None, reader=None, now=None,
+                  score=lambda row:0, previous=None):
     from berja.tender_collection import today_uz
     read=reader or fetch
     today=now or today_uz()
@@ -189,4 +190,7 @@ def collect_hayot(report, *, check_active=lambda:None, reader=None, now=None):
             "Полный список проверяйте в карточке процедуры."),severity="warning")
     event(report,problem("STATUS_UNVERIFIED","Список Hayot не передаёт подтверждённый статус процедур.",
         "Используйте фильтр по сроку и сверяйте статус на площадке."),severity="warning")
+    from berja.hayot_details import enrich
+    enrich(list(result.values()),report,score=score,previous=previous or {},reader=read,
+           check_active=check_active,remaining=lambda:MAX_SECONDS-(time.monotonic()-start))
     return list(result.values())

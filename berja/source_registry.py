@@ -6,7 +6,7 @@ PROFILES = {
     "https://xt-xarid.uz": ("ready","Публичные списки Hayot: 5 видов процедур, ограниченная глубина. Статусы проверяются на площадке."),
     "https://tender.mc.uz": ("ready","Прямой публичный JSON-список активных лотов Shaffof Xarid; подтверждён без авторизации. Резервный канал через TenderInfo. Проверка с VPS необходима."),
     "https://xarid.mf.uz": ("access_issue","Старый адрес при проверке вернул HTTP 503. Новый специальный портал Агентства недоступен из среды (403); соответствие источников не подтверждено, отдельная площадка не добавлена."),
-    "https://cooperation.uz": ("access_issue","Оператор объявил новую версию new.cooperation.uz; оба адреса вернули HTTP 503 для robots.txt. Прямой сбор не подключён."),
+    "https://new.cooperation.uz": ("access_issue","Браузер подтвердил публичные JSON-список и карточку, но с VPS оба домена new.cooperation.uz и cabinet.cooperation.uz разрешаются в 185.100.53.244 и не отвечают на TCP/443. Площадка скрыта до восстановления сетевого доступа."),
     "https://tender-xarid.ebirja.uz/tender": ("limited","Отдельный ограниченный канал E-Birja через отдельный список оператора и тематические списки TenderInfo. Прямой доступ не подтверждён; карточки общие с TenderInfo."),
     "https://ekoplatforma.uz": ("access_issue","При проверке robots.txt: HTTP 503."),
     "https://agro.uzex.uz": ("access_issue","При проверке robots.txt: HTTP 503."),
@@ -25,7 +25,6 @@ APPROVED_SOURCE_URLS = frozenset(PROFILES)
 # Officially announced changes of address, not additional registry entries.
 OFFICIAL_SUCCESSORS = {
     "https://tender.mc.uz": "https://shaffofxarid.uz",
-    "https://cooperation.uz": "https://new.cooperation.uz",
 }
 
 
