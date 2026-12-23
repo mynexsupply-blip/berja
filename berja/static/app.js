@@ -427,6 +427,20 @@ async function platformsView(token){
  workspace.append(history)
 }
 
+function evaluationCsvCell(value){return '"'+String(value??"").replace(/"/g,'""')+'"'}
+function downloadEvaluationCsv(rows,startOffset){
+ if(!rows.length){notify("На этой странице нет закупок для экспорта");return}
+ const columns=["case_id","label","rank","priority","score","source","feedback","title","url"];
+ const lines=[columns.join(","),...rows.map((t,index)=>[
+   t.id,"",startOffset+index+1,t.priority,t.score,t.source,t.feedback||"",t.title,t.url
+ ].map(evaluationCsvCell).join(","))];
+ const blob=new Blob(["\\uFEFF"+lines.join("\\r\\n")],{type:"text/csv;charset=utf-8"});
+ const href=URL.createObjectURL(blob),link=el("a");
+ link.href=href;link.download="berja-ranking-sample-"+(startOffset+1)+"-"+(startOffset+rows.length)+".csv";
+ document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(href),0);
+ notify("CSV страницы скачан локально");
+}
+
 async function tenderView(token){
  const params=new URLSearchParams({offset:String(offset),scope:tenderScope,include_disabled:String(tenderIncludeDisabled),
    q:query,priority:tenderPriority,category:tenderCategory,sort:tenderSort});
@@ -437,7 +451,7 @@ async function tenderView(token){
  const rows=data.rows,counts=data.counts;
  const usable=s=>Boolean(s.adapter)&&["ready","limited"].includes(s.integration_state);
  heading("Тендеры","Релевантные закупки по вашему действующему ассортименту",add(el("div",null,"row"),
-   button("Площадки",()=>location.hash="platforms"),button("Обновить",render)));
+   button("Площадки",()=>location.hash="platforms"),button("CSV для оценки",()=>downloadEvaluationCsv(rows,offset)),button("Обновить",render)));
  const priorityCard=(key,label,count)=>{
    const b=button("",()=>{tenderPriority=key;offset=0;render()},"rank-card "+key+(tenderPriority===key?" selected":""));
    b.setAttribute("aria-label","Фильтр: "+label);
