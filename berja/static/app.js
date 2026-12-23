@@ -481,9 +481,9 @@ async function platformsView(token){
 function evaluationCsvCell(value){return '"'+String(value??"").replace(/"/g,'""')+'"'}
 function downloadEvaluationCsv(rows,startOffset){
  if(!rows.length){notify("На этой странице нет закупок для экспорта");return}
- const columns=["case_id","label","rank","priority","score","source","feedback","title","url"];
+ const columns=["case_id","label","rank","priority","score","source","feedback","ai_decision","ai_confidence","ai_evaluated_at","ai_policy_updated_at","title","url"];
  const lines=[columns.join(","),...rows.map((t,index)=>[
-   t.id,"",startOffset+index+1,t.priority,t.score,t.source,t.feedback||"",t.title,t.url
+   t.id,"",startOffset+index+1,t.priority,t.score,t.source,t.feedback||"",t.ai_decision||"",t.ai_confidence??"",t.ai_evaluated_at||"",t.ai_policy_updated_at||"",t.title,t.url
  ].map(evaluationCsvCell).join(","))];
  const blob=new Blob([String.fromCharCode(0xFEFF)+lines.join(String.fromCharCode(13,10))],{type:"text/csv;charset=utf-8"});
  const href=URL.createObjectURL(blob),link=el("a");
