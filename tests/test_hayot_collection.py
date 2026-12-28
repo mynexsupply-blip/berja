@@ -170,3 +170,29 @@ def test_missing_or_wrong_empty_section_still_fails(raw):
 def test_empty_section_with_public_explanatory_suffix(section,heading):
     raw=f'<main><h1>{heading}</h1><p>Сейчас в этом разделе нет опубликованных позиций. Актуальные данные — на платформе Hayot Birja.</p></main>'
     assert hc.parse_listing(raw,section,1,date(2026,12,28),tc.new_report())==([],None)
+
+
+def auction_listing(ident="123",published_id="123"):
+    return f'''<main><h1>Список аукционов</h1><section class="auction-list">
+      <article class="auction-card"><header><h2><a href="https://xt-xarid.uz/procedure/{ident}/core">Аукцион №{published_id}: Synthetic bucket</a></h2>
+      <p>Завершение: <strong>31.12.2026 14:42</strong></p></header>
+      <p>Регион: Test region</p><div class="goods"><p>Объекты закупки (1):</p>
+      <ul><li>Synthetic bucket model TEST-1</li></ul></div></article>
+      </section></main>'''
+
+def test_auction_specific_card_schema():
+    rows,nxt=hc.parse_listing(auction_listing(),"reduction",1,date(2026,12,28),tc.new_report())
+    assert len(rows)==1 and nxt is None
+    assert rows[0]["external_id"]==rows[0]["reference_no"]=="123"
+    assert rows[0]["deadline_on"]==date(2026,12,31)
+    assert rows[0]["deadline_local_time"]=="14:42"
+    assert rows[0]["notice_type"]=="Аукцион" and rows[0]["notice_status"]==""
+    assert "TEST-1" in rows[0]["description"]
+
+def test_auction_id_and_section_must_match():
+    report=tc.new_report()
+    with pytest.raises(DiagnosticProblem):
+        hc.parse_listing(auction_listing(published_id="456"),"reduction",1,date(2026,12,28),report)
+    assert report["invalid_reasons"]=={"AUCTION_ID_MISMATCH":1}
+    with pytest.raises(DiagnosticProblem):
+        hc.parse_listing(auction_listing(),"tender",1,date(2026,12,28),tc.new_report())

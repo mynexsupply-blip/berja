@@ -52,6 +52,9 @@ def parse_listing(raw, section, page, today, report):
     soup=BeautifulSoup(raw, "html.parser")
     main=soup.find("main")
     cards=main.select("article.procedure-card") if main else []
+    if (not cards and main and section=="reduction"
+            and text(main.find("h1"),100)=="Список аукционов"):
+        cards=main.select("section.auction-list > article.auction-card")
     # Accept an empty section only with the exact observed heading/message.
     # A login wall, SPA shell or changed markup is still an error.
     if (not cards and main and text(main.find("h1"),100) in ({SECTIONS[section],"Редукцион (аукцион)"} if section=="reduction" else {SECTIONS[section]})
@@ -68,6 +71,12 @@ def parse_listing(raw, section, page, today, report):
         link=header.select_one("h2 a[href]") if header else None
         match=LOT.fullmatch(link.get("href","")) if link else None
         title=text(link,1000)
+        if "auction-card" in card.get("class",[]):
+            published_id=re.match(r"^Аукцион №([0-9]{1,20}):",title)
+            if not published_id or not match or published_id[1]!=match[1]:
+                report["invalid"]+=1
+                report["invalid_reasons"]["AUCTION_ID_MISMATCH"]=report["invalid_reasons"].get("AUCTION_ID_MISMATCH",0)+1
+                continue
         if not match or not title:
             reason="NO_ID" if not match else "NO_TITLE"
             report["invalid"]+=1
@@ -94,7 +103,7 @@ def parse_listing(raw, section, page, today, report):
         if not track: report["excluded"]+=1
         rows.append(dict(external_id=match.group(1),title=title,url=link["href"],buyer=buyer,
             description="\n".join(([region] if region else [])+visible)[:20000],
-            reference_no="",project_name="",notice_type=SECTIONS[section],notice_status="",
+            reference_no=match[1] if "auction-card" in card.get("class",[]) else "",project_name="",notice_type=SECTIONS[section],notice_status="",
             published_on=published,deadline_on=deadline,deadline_local_time=deadline_time,track=track))
     if not rows:
         raise problem("HAYOT_FORMAT", "Все карточки Hayot имеют некорректную структуру.")
