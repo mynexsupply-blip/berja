@@ -74,8 +74,9 @@ def tenderinfo_lot_link(href, listing_path):
 
 class PublicReader:
     """Fixed hosts/URLs, respect robots and delays; never fetch origin links."""
-    def __init__(self, root, read, check_active):
+    def __init__(self, root, read, check_active, report=None):
         self.read, self.check_active = read, check_active
+        self.report = report
         self.root = root
         check_active()
         raw = read(root+"/robots.txt", ("text/plain",))
@@ -100,15 +101,29 @@ class PublicReader:
         self.check_active()
         if not url.startswith(self.root+"/") or not self.robots.can_fetch(AGENT,url):
             raise problem("ROBOTS_BLOCKED","Получение страницы не разрешено robots.txt.")
-        if time.monotonic()-self.started+self.delay>MAX_SECONDS:
-            raise problem("TIME_LIMIT","Достигнут лимит времени сбора.")
-        time.sleep(max(0,self.last+self.delay-time.monotonic()))
-        self.check_active()
-        self.last=time.monotonic()
-        raw=(reader or self.read)(url,types)
-        if not raw:
-            raise problem("EMPTY_RESPONSE","Источник вернул пустой ответ.")
-        return raw
+        # At most one retry for an actual network timeout on TenderInfo.
+        # Never retry access denial, rate limiting, parsing errors or other hosts.
+        for attempt in range(2 if self.root==TI else 1):
+            if time.monotonic()-self.started+self.delay>MAX_SECONDS:
+                raise problem("TIME_LIMIT","Достигнут лимит времени сбора.")
+            time.sleep(max(0,self.last+self.delay-time.monotonic()))
+            self.check_active()
+            self.last=time.monotonic()
+            try:
+                raw=(reader or self.read)(url,types)
+            except DiagnosticProblem as exc:
+                if (attempt or self.root!=TI or exc.code!="TIMEOUT"
+                        or exc.http_status in (401,403,429,503)
+                        or time.monotonic()-self.started+self.delay+15>MAX_SECONDS):
+                    raise
+                if self.report is not None:
+                    self.report["timeout_retries"]=self.report.get("timeout_retries",0)+1
+                    event(self.report,problem("TIMEOUT_RETRY",
+                          "Тайм-аут TenderInfo: выполняется одна повторная попытка."),url,severity="warning")
+                continue
+            if not raw:
+                raise problem("EMPTY_RESPONSE","Источник вернул пустой ответ.")
+            return raw
 
 
 def safe_link(link,hosts):
@@ -225,7 +240,7 @@ def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambd
     if origin is not None:
         report["tenderinfo_origin"]=ORIGINS[origin][0]
         report["data_provider"]="TenderInfo"
-    r=PublicReader(TI,reader or fetch,check_active)
+    r=PublicReader(TI,reader or fetch,check_active,report=report)
     previous=previous or {}
     result={}
     conflicts=set()

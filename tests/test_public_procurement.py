@@ -363,3 +363,35 @@ def test_published_relative_static_links(href):
 ])
 def test_relative_static_link_keeps_host_and_route_checks(href):
     assert pp.tenderinfo_lot_link(href,"/soha/uskunalar.html") is None
+
+
+def test_tenderinfo_timeout_retries_once(monkeypatch):
+    monkeypatch.setattr(pp.time,"sleep",lambda _:None)
+    calls=[]
+    def read(url,types):
+        if url.endswith("robots.txt"):return b"User-agent: *\nAllow: /"
+        calls.append(url)
+        if len(calls)==1:
+            raise DiagnosticProblem("Timeout",code="TIMEOUT")
+        return b"HTML"
+    report={}
+    reader=pp.PublicReader(pp.TI,read,lambda:None,report=report)
+    assert reader.get(pp.TI+"/soha/uskunalar",("text/html",))==b"HTML"
+    assert calls==[pp.TI+"/soha/uskunalar.html"]*2
+    assert report["timeout_retries"]==1
+
+@pytest.mark.parametrize("code,status,root",[
+    ("HTTP_429",429,pp.TI),("HTTP_403",403,pp.TI),
+    ("TIMEOUT",None,"https://example.invalid"),
+])
+def test_retry_does_not_repeat_rate_limit_denial_or_other_hosts(monkeypatch,code,status,root):
+    monkeypatch.setattr(pp.time,"sleep",lambda _:None)
+    calls=[]
+    def read(url,types):
+        if url.endswith("robots.txt"):return b"User-agent: *\nAllow: /"
+        calls.append(url)
+        raise DiagnosticProblem("Failure",code=code,http_status=status)
+    reader=pp.PublicReader(root,read,lambda:None)
+    with pytest.raises(DiagnosticProblem):
+        reader.get(root+"/soha/uskunalar",("text/html",))
+    assert len(calls)==1

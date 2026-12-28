@@ -146,3 +146,18 @@ def test_first_pages_before_pagination():
     assert calls[:5]==[hc.ROOT+"/procedure/"+s for s in hc.SECTIONS]
     assert len(rows)==10 and not report["partial"]
     assert all(r["pages"]==2 for r in report["sections"].values())
+
+
+def test_explicit_empty_section_is_valid():
+    raw='<main><h1>Местный аукцион</h1><p>Сейчас в этом разделе нет опубликованных позиций.</p></main>'
+    rows,nxt=hc.parse_listing(raw,"local_reduction",1,date(2026,12,28),tc.new_report())
+    assert rows==[] and nxt is None
+
+@pytest.mark.parametrize("raw",[
+    '<main><h1>Отбор</h1><p>Сейчас в этом разделе нет опубликованных позиций.</p></main>',
+    '<main><h1>Местный аукцион</h1><p>Войдите в систему</p></main>',
+    '<h1>Местный аукцион</h1><p>Сейчас в этом разделе нет опубликованных позиций.</p>',
+])
+def test_missing_or_wrong_empty_section_still_fails(raw):
+    with pytest.raises(DiagnosticProblem):
+        hc.parse_listing(raw,"local_reduction",1,date(2026,12,28),tc.new_report())

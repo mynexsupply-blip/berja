@@ -52,8 +52,12 @@ def parse_listing(raw, section, page, today, report):
     soup=BeautifulSoup(raw, "html.parser")
     main=soup.find("main")
     cards=main.select("article.procedure-card") if main else []
-    # No cards can be a changed layout, login wall or an anti-bot response.
-    # Reject instead of claiming a successful empty list.
+    # Accept an empty section only with the exact observed heading/message.
+    # A login wall, SPA shell or changed markup is still an error.
+    if (not cards and main and text(main.find("h1"),100)==SECTIONS[section]
+            and any(text(p,200)=="Сейчас в этом разделе нет опубликованных позиций."
+                    for p in main.find_all("p"))):
+        return [],None
     if not cards or len(cards)>100:
         raise problem("HAYOT_FORMAT", "Не найдены ожидаемые карточки закупок Hayot (или изменился формат).")
     rows=[]
@@ -183,7 +187,8 @@ def collect_hayot(report, *, check_active=lambda:None, reader=None, now=None,
     if not result:
         if all(s["status"]=="blocked" for s in sections.values()):
             raise problem("ROBOTS_BLOCKED","robots.txt запрещает получение разделов.")
-        raise problem("HAYOT_EMPTY","Не удалось получить карточки Hayot; причины указаны в журнале.")
+        if not all(s["pages"] and s["status"]=="complete" for s in sections.values()):
+            raise problem("HAYOT_EMPTY","Не удалось получить карточки Hayot; причины указаны в журнале.")
     if report["invalid"]: report["partial"]=True
     if report.get("truncated_positions"):
         event(report,problem("POSITIONS_TRUNCATED","Некоторые перечни позиций сокращены на сайте.",
