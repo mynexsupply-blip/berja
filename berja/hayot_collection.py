@@ -121,7 +121,7 @@ def parse_listing(raw, section, page, today, report):
 
 
 def collect_hayot(report, *, check_active=lambda:None, reader=None, now=None,
-                  score=lambda row:0, previous=None):
+                  score=lambda row:0, previous=None, next_pages=None):
     from berja.tender_collection import today_uz
     read=reader or fetch
     today=now or today_uz()
@@ -135,6 +135,13 @@ def collect_hayot(report, *, check_active=lambda:None, reader=None, now=None,
     if delay>30: raise problem("ROBOTS_DELAY","Интервал robots.txt превышает лимит текущего сбора.")
     start=time.monotonic()
     result={}
+    next_pages=next_pages or {}
+    resume={}
+    for section in SECTIONS:
+        saved=next_pages.get(section,1)
+        resume[section]=saved if isinstance(saved,int) and not isinstance(saved,bool) and 2<=saved<=100000 else 2
+    progress=report["pagination"]={section:{"next_page":resume[section],"pages_read":[],
+                                         "cycle_complete":False} for section in SECTIONS}
     # Read the first page of each section before spending the remaining
     # request budget on additional pages. A rate limit stops the entire host.
     pending=[(section,1,f"{ROOT}/procedure/{section}") for section in SECTIONS]
@@ -165,12 +172,19 @@ def collect_hayot(report, *, check_active=lambda:None, reader=None, now=None,
             stats["status"]="error"
             stats["received"]+=report["received"]-received_before
             stats["code"]=exc.code
+            if page>1 and exc.http_status==404:
+                # A shrinking list may invalidate a saved page. Restart the
+                # tail on the next run; never treat disappeared pages as closed lots.
+                progress[section]["next_page"]=1
+                event(report,problem("PAGINATION_RESET",
+                      "Сохранённая страница больше не существует; обход продолжится заново."),url,severity="warning")
             report["partial"]=True;event(report,exc,url)
             if exc.http_status in (401,403,429):
                 if not result: raise
                 break
             continue
         stats["pages"]+=1
+        progress[section]["pages_read"].append(page)
         stats["received"]+=report["received"]-received_before
         stats["status"]="partial" if report["invalid"]>invalid_before else "complete"
         report["pages"]+=1
@@ -182,14 +196,27 @@ def collect_hayot(report, *, check_active=lambda:None, reader=None, now=None,
                 report["partial"]=True
                 continue
             result[key]=row
+        if report["invalid"]>invalid_before:
+            # Retry a page with rejected cards instead of moving beyond it.
+            progress[section]["next_page"]=page
+            continue
         if next_url:
-            stats["status"]="limited" if page==MAX_PER_SECTION else "pending"
-            if page==MAX_PER_SECTION:
+            following=resume[section] if page==1 else page+1
+            if following>100000:
+                raise problem("HAYOT_PAGINATION","Номер страницы превышает допустимый предел.")
+            progress[section]["next_page"]=following
+            stats["status"]="limited" if stats["pages"]>=MAX_PER_SECTION else "pending"
+            if stats["pages"]>=MAX_PER_SECTION:
                 report["partial"]=True
-                event(report,problem("PAGE_LIMIT",f"Прочитаны первые {MAX_PER_SECTION} страницы раздела; есть продолжение.",
-                    "Охват ограничен; не считайте этот результат полным реестром."),url,severity="warning")
+                event(report,problem("PAGE_LIMIT",
+                    f"Прочитано {stats['pages']} страниц раздела; продолжение со страницы {following}.",
+                    "Прогресс сохранится после записи закупок. Первая страница проверяется при каждом сборе."),
+                    url,severity="warning")
             else:
-                pending.append((section,page+1,next_url))
+                pending.append((section,following,f"{ROOT}/procedure/{section}?page={following}"))
+        else:
+            progress[section]["next_page"]=1
+            progress[section]["cycle_complete"]=True
     if any(s["status"]=="pending" for s in sections.values()):
         report["partial"]=True
     check_active()

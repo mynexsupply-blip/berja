@@ -366,7 +366,11 @@ def run_once():
                     (source["id"],)).fetchall()}
             def score(row):
                 return max((h["weight"] for h in matcher.match(row["title"]+" "+row.get("description",""))),default=0)
-            data = collect_hayot(report,check_active=check_active,score=score,previous=previous)
+            with db() as conn:
+                next_pages={r["section"]:r["next_page"] for r in conn.execute(
+                    "SELECT section,next_page FROM tender_collection_progress WHERE source_id=%s",
+                    (source["id"],)).fetchall()}
+            data = collect_hayot(report,check_active=check_active,score=score,previous=previous,next_pages=next_pages)
         elif source["adapter"]=="cooperation_public":
             if source["url"]!="https://new.cooperation.uz":
                 raise problem("ORIGIN_MISMATCH","Канал не соответствует новому Кооперационному порталу.")
@@ -477,6 +481,14 @@ def run_once():
                     unconfirm_shaffof(conn,job["source_id"],[],report)
             else:
                 persist(conn,storage_source_id,data,report)
+            if source["adapter"]=="hayot_public":
+                from berja.hayot_collection import SECTIONS
+                for section,state in report.get("pagination",{}).items():
+                    if section in SECTIONS:
+                        conn.execute("""INSERT INTO tender_collection_progress(source_id,section,next_page)
+                            VALUES(%s,%s,%s) ON CONFLICT(source_id,section)
+                            DO UPDATE SET next_page=excluded.next_page,updated_at=now()""",
+                            (source["id"],section,state["next_page"]))
             conn.execute("UPDATE tender_jobs SET status=%s,report=%s,finished_at=now() WHERE id=%s",
                          ("partial" if report["partial"] else "complete",jsonb(report),job["id"]))
     except Exception as exc:

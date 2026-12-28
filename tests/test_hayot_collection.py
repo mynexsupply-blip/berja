@@ -196,3 +196,54 @@ def test_auction_id_and_section_must_match():
     assert report["invalid_reasons"]=={"AUCTION_ID_MISMATCH":1}
     with pytest.raises(DiagnosticProblem):
         hc.parse_listing(auction_listing(),"tender",1,date(2026,12,28),tc.new_report())
+
+
+def continuation_reader(calls, *, last=6, failure=None):
+    from urllib.parse import urlsplit,parse_qs
+    def read(url,types):
+        if url.endswith("robots.txt"):
+            return b"User-agent: *\nAllow: /"
+        page=int(parse_qs(urlsplit(url).query).get("page",["1"])[0])
+        calls.append(page)
+        if page==4 and failure:
+            raise DiagnosticProblem("Synthetic failure",code="HTTP_404" if failure==404 else "TIMEOUT",
+                                    http_status=404 if failure==404 else None)
+        raw=listing(ident=str(900000+page),next_page=page<last)
+        return raw.replace(b"page=2",f"page={page+1}".encode())
+    return read
+
+
+def test_saved_pagination_refreshes_head_and_rotates_tail(monkeypatch):
+    monkeypatch.setattr(hc,"SECTIONS",{"tender":"Тендер"})
+    monkeypatch.setattr(hc.time,"sleep",lambda _:None)
+    expected=[([1,2,3],4),([1,4,5],6),([1,6],1),([1,2,3],4)]
+    state={}
+    for pages,next_page in expected:
+        calls=[];report=tc.new_report()
+        hc.collect_hayot(report,reader=continuation_reader(calls),now=date(2026,12,28),next_pages=state)
+        assert calls==pages
+        progress=report["pagination"]["tender"]
+        assert progress["next_page"]==next_page and progress["pages_read"]==pages
+        assert progress["cycle_complete"]==(next_page==1)
+        state={"tender":next_page}
+
+
+@pytest.mark.parametrize("failure,next_page",[(True,4),(404,1)])
+def test_cursor_stays_on_failed_page_or_restarts_missing_page(monkeypatch,failure,next_page):
+    monkeypatch.setattr(hc,"SECTIONS",{"tender":"Тендер"})
+    monkeypatch.setattr(hc.time,"sleep",lambda _:None)
+    calls=[];report=tc.new_report()
+    rows=hc.collect_hayot(report,reader=continuation_reader(calls,failure=failure),
+                          now=date(2026,12,28),next_pages={"tender":4})
+    assert calls==[1,4] and len(rows)==1
+    assert report["partial"] and report["pagination"]["tender"]["next_page"]==next_page
+
+
+def test_shrinking_list_resets_tail_after_head(monkeypatch):
+    monkeypatch.setattr(hc,"SECTIONS",{"tender":"Тендер"})
+    monkeypatch.setattr(hc.time,"sleep",lambda _:None)
+    calls=[];report=tc.new_report()
+    hc.collect_hayot(report,reader=continuation_reader(calls,last=1),
+                     now=date(2026,12,28),next_pages={"tender":6})
+    assert calls==[1]
+    assert report["pagination"]["tender"]["next_page"]==1

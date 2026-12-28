@@ -428,7 +428,12 @@ function tenderJobInfo(j){
    const names={tender:"Тендеры",selection:"Отборы",request_proposals:"Запросы предложений",reduction:"Аукционы",local_reduction:"Местные аукционы"};
    const statuses={complete:"Обработан",partial:"Частично",limited:"Лимит страниц",error:"Ошибка",blocked:"Запрещён",pending:"Не завершён"};
    const sectionInfo=add(el("details"),el("summary","Разделы Hayot"));
-   for(const [key,info] of Object.entries(r.sections)) sectionInfo.append(el("small",`${names[key]||key}: ${statuses[info.status]||info.status} · ${info.pages||0} стр. · ${info.received||0} получено`,"muted"));
+   for(const [key,info] of Object.entries(r.sections)){
+     const progress=r.pagination?.[key];
+     const continuation=progress?(progress.cycle_complete?" · Достигнут конец списка":" · Продолжение: стр. "+progress.next_page):"";
+     const visited=progress?.pages_read?.length?" · Страницы: "+progress.pages_read.join(", "):"";
+     sectionInfo.append(el("small",`${names[key]||key}: ${statuses[info.status]||info.status} · ${info.pages||0} стр. · ${info.received||0} получено`+visited+continuation,"muted"));
+   }
    body.append(sectionInfo)
  }
  if(j.error)body.append(el("small",j.error,status==="cancelled"?"muted":"tender-error"));
