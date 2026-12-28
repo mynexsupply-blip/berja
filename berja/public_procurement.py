@@ -42,7 +42,16 @@ ORIGIN_CHANNELS = {
 MAX_DETAILS = 12
 MAX_CARDS = 300
 MAX_SECONDS = 240
-LOT = re.compile(r"/lot/([0-9]{1,25})")
+LOT = re.compile(r"/lot/([0-9]{1,25})(?:\.html)?")
+
+
+def tenderinfo_url(url):
+    """Use published static URLs; never follow an arbitrary redirect."""
+    u=urlsplit(url)
+    if u.scheme=="https" and u.netloc=="tenderinfo.uz" and not u.query and not u.fragment:
+        if re.fullmatch(r"/(?:manba|soha)/[a-z0-9-]+|/lot/[0-9]{1,25}",u.path):
+            return url+".html"
+    return url
 
 
 class PublicReader:
@@ -68,6 +77,8 @@ class PublicReader:
         self.started=self.last=time.monotonic()
 
     def get(self,url,types,*,reader=None):
+        if self.root==TI:
+            url=tenderinfo_url(url)
         self.check_active()
         if not url.startswith(self.root+"/") or not self.robots.can_fetch(AGENT,url):
             raise problem("ROBOTS_BLOCKED","Получение страницы не разрешено robots.txt.")
@@ -104,6 +115,7 @@ def txt(node,limit=1000):
 
 
 def parse_tenderinfo_list(raw,path,report):
+    path=path.removesuffix(".html")
     expected=MANBA_ORIGINS.get(path)
     if path.startswith("/manba/") and expected is None:
         raise problem("TENDERINFO_PATH","Неизвестный раздел оператора TenderInfo.")
@@ -130,7 +142,7 @@ def parse_tenderinfo_list(raw,path,report):
         if not m or not title or not key or expected and expected!=key:
             invalid(report,"NO_ID" if not m else "NO_TITLE" if not title else "UNKNOWN_ORIGIN")
             continue
-        rows.append(dict(external_id=m[1],title=title,url=TI+a["href"],buyer=txt(who[0],500) if len(who)>1 else "",
+        rows.append(dict(external_id=m[1],title=title,url=tenderinfo_url(TI+a["href"]),buyer=txt(who[0],500) if len(who)>1 else "",
                          origin_name=ORIGINS[key][0],notice_type="TenderInfo — "+ORIGINS[key][0],notice_status="",track=True))
     return total,len(cards),rows
 
@@ -190,7 +202,7 @@ def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambd
         raise problem("UNKNOWN_ORIGIN_CHANNEL","Неизвестный канал TenderInfo.")
     lists=LISTS if origin is None else {
         path:label for path,label in LISTS.items()
-        if path.startswith("/soha/") or MANBA_ORIGINS.get(path)==origin
+        if path.startswith("/soha/") or MANBA_ORIGINS.get(path.removesuffix(".html"))==origin
     }
     if origin is not None:
         report["tenderinfo_origin"]=ORIGINS[origin][0]

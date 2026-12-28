@@ -16,7 +16,7 @@ def listing(*cards,total=None):
 
 
 def card(ident="99001",label=LABEL,title="Synthetic DTH compressor"):
-    return f'<li class="slip"><h3><span>Yangi</span><a href="/lot/{ident}">{escape(title)}</a></h3><div class="who"><span>Test buyer</span><span>UZ</span><span>{label}</span></div></li>'
+    return f'<li class="slip"><h3><span>Yangi</span><a href="/lot/{ident}.html">{escape(title)}</a></h3><div class="who"><span>Test buyer</span><span>UZ</span><span>{label}</span></div></li>'
 
 
 def detail(ident="99001",label=LABEL,url="https://xt-xarid.uz/procedure/99001/core",deadline="31.12.2026 23:59 — 9 kun"):
@@ -25,17 +25,17 @@ def detail(ident="99001",label=LABEL,url="https://xt-xarid.uz/procedure/99001/co
 
 def test_tenderinfo_list_detail_and_links():
     report=tc.new_report()
-    total,count,rows=pp.parse_tenderinfo_list(listing(card(),card("99002","Unrecognized origin"),total=10),"/soha/uskunalar",report)
+    total,count,rows=pp.parse_tenderinfo_list(listing(card(),card("99002","Unrecognized origin"),total=10),"/soha/uskunalar.html",report)
     assert (total,count,len(rows))==(10,2,1) and report["invalid_reasons"]=={"UNKNOWN_ORIGIN":1}
     row=rows[0]
-    assert row["notice_status"]=="" and row["url"]==pp.TI+"/lot/99001" and "deadline_on" not in row
+    assert row["notice_status"]=="" and row["url"]==pp.TI+"/lot/99001.html" and "deadline_on" not in row
     fields=pp.parse_tenderinfo_detail(detail(),row)
     assert fields["deadline_on"]==date(2026,12,31) and fields["deadline_local_time"]=="23:59"
     for raw in (detail(ident="99999"),detail(label="other"),detail(url="https://xt-xarid.uz.evil.test/procedure/99001"),
                 detail(url="https://xt-xarid.uz/procedure/99001?token=secret"),detail(url="https://user@xt-xarid.uz/procedure/99001")):
         with pytest.raises(DiagnosticProblem):pp.parse_tenderinfo_detail(raw,row)
-    assert pp.parse_tenderinfo_detail(detail(deadline="3 days"),row)["deadline_on"] is None
-    with pytest.raises(DiagnosticProblem):pp.parse_tenderinfo_list(b"<html>login</html>","/soha/uskunalar",tc.new_report())
+    assert "deadline_on" not in pp.parse_tenderinfo_detail(detail(deadline="3 days"),row)
+    with pytest.raises(DiagnosticProblem):pp.parse_tenderinfo_list(b"<html>login</html>","/soha/uskunalar.html",tc.new_report())
 
 
 def test_ebirja_exact_label_and_original_links():
@@ -43,7 +43,7 @@ def test_ebirja_exact_label_and_original_links():
     report=tc.new_report()
     _,_,rows=pp.parse_tenderinfo_list(
         listing(card(label=label),card("99002",label="E-Birja — unknown country")),
-        "/soha/uskunalar",report)
+        "/soha/uskunalar.html",report)
     assert len(rows)==1 and report["invalid_reasons"]=={"UNKNOWN_ORIGIN":1}
     assert rows[0]["origin_name"]==label and rows[0]["notice_status"]==""
     for url in ("https://ebirja.uz/uz/tender/123","https://ebirja.uz/uz/auction/456",
@@ -54,7 +54,7 @@ def test_ebirja_exact_label_and_original_links():
                 "https://ebirja.uz/sales/123","https://ebirja.uz/uz/tender","https://ebirja.uz.evil.test/uz/tender/123"):
         with pytest.raises(DiagnosticProblem,match="ссылка"):
             pp.parse_tenderinfo_detail(detail(label=label,url=url),rows[0])
-    assert pp.parse_tenderinfo_list(listing(card(label=label)),"/manba/etender",tc.new_report())[2]==[]
+    assert pp.parse_tenderinfo_list(listing(card(label=label)),"/manba/etender.html",tc.new_report())[2]==[]
 
 
 def test_tenderinfo_rotation_overlap_and_partial(monkeypatch):
@@ -64,15 +64,15 @@ def test_tenderinfo_rotation_overlap_and_partial(monkeypatch):
     def read(url,types):
         calls.append(url)
         if url.endswith("/robots.txt"):return b"User-agent: *\nAllow: /"
-        if url==pp.TI+"/lot/99002":return detail("99002",url="https://xt-xarid.uz/procedure/99002/core")
+        if url==pp.TI+"/lot/99002.html":return detail("99002",url="https://xt-xarid.uz/procedure/99002/core")
         path=url.removeprefix(pp.TI)
-        if path=="/manba/xt-tanlov" or path.startswith("/soha/"):
+        if path=="/manba/xt-tanlov.html" or path.startswith("/soha/"):
             return listing(card(),card("99002"),total=10)
         return listing()
     report=tc.new_report()
     rows=pp.collect_tenderinfo(report,reader=read,previous={"99001":datetime(2026,12,21,tzinfo=timezone.utc)},score=lambda r:80)
     assert len(rows)==2 and report["duplicates"]==10 and report["details_fetched"]==1
-    assert report["details_available"]==2 and calls[-1].endswith("/lot/99002")
+    assert report["details_available"]==2 and calls[-1].endswith("/lot/99002.html")
     assert report["partial"] and all(url.startswith(pp.TI+"/") for url in calls)
 
 
@@ -82,13 +82,13 @@ def test_public_reader_respects_robots_and_rate_limit(monkeypatch):
     def blocked(url,types):
         calls.append(url);return b"User-agent: *\nDisallow: /"
     with pytest.raises(DiagnosticProblem,match="robots"):
-        pp.PublicReader(pp.TI,blocked,lambda:None).get(pp.TI+"/manba/etender",("text/html",))
+        pp.PublicReader(pp.TI,blocked,lambda:None).get(pp.TI+"/manba/etender.html",("text/html",))
     assert calls==[pp.TI+"/robots.txt"]
     calls.clear()
     def limited(url,types):
         calls.append(url)
         if url.endswith("robots.txt"):return b"User-agent: *\nAllow: /"
-        if url.endswith("/manba/etender"):return listing(card(label=pp.ORIGINS["etender"][0]))
+        if url.endswith("/manba/etender.html"):return listing(card(label=pp.ORIGINS["etender"][0]))
         raise DiagnosticProblem("Rate limit",code="HTTP_429",http_status=429,retry_after=60)
     report=tc.new_report()
     rows=pp.collect_tenderinfo(report,reader=limited)
@@ -111,10 +111,10 @@ def test_public_sources_api_worker_and_preserve_details(monkeypatch):
     ti=next(s for s in sources if s["adapter"]=="tenderinfo_public")
     assert not ti["search_enabled"] and ti["integration_state"]=="limited"
     monkeypatch.setattr(pp.time,"sleep",lambda _:None)
-    monkeypatch.setattr(pp,"LISTS",{"/manba/xt-tanlov":LABEL})
+    monkeypatch.setattr(pp,"LISTS",{"/manba/xt-tanlov.html":LABEL})
     def read(url,types):
         if url.endswith("robots.txt"):return b"User-agent: *\nAllow: /"
-        if url.endswith("/manba/xt-tanlov"):return listing(card())
+        if url.endswith("/manba/xt-tanlov.html"):return listing(card())
         return detail(deadline=(tc.today_uz()+timedelta(days=10)).strftime("%d.%m.%Y")+" 23:59")
     monkeypatch.setattr(pp,"fetch",read)
     def run(source):
@@ -149,9 +149,9 @@ def test_targeted_tenderinfo_channel_reads_only_selected_origin(monkeypatch,orig
     x=pp.ORIGINS["uzex-auksion"][0]
     e=pp.ORIGINS["ebirja"][0]
     mc=pp.ORIGINS["shaffof"][0]
-    operators={"/manba/uzex-auksion":card("99011",x),
-               "/manba/e-birja":card("99012",e),
-               "/manba/tender-mc":card("99014",mc)}
+    operators={"/manba/uzex-auksion.html":card("99011",x),
+               "/manba/e-birja.html":card("99012",e),
+               "/manba/tender-mc.html":card("99014",mc)}
     calls=[]
     def read(url,types):
         calls.append(url)
@@ -161,9 +161,9 @@ def test_targeted_tenderinfo_channel_reads_only_selected_origin(monkeypatch,orig
         if path.startswith("/soha/"):
             return listing(card("99011",x),card("99012","E-Birja"),
                            card("99013",LABEL),card("99014","Şaffof Quriliş"))
-        if path=="/lot/99011":return detail("99011",label=x,url="https://xarid.uzex.uz/auction/detail/123")
-        if path=="/lot/99012":return detail("99012",label="E-Birja",url="https://ebirja.uz/uz/tender/123")
-        if path=="/lot/99014":return detail("99014",label=mc,url="https://shaffofxarid.uz/tender/tenders/123")
+        if path=="/lot/99011.html":return detail("99011",label=x,url="https://xarid.uzex.uz/auction/detail/123")
+        if path=="/lot/99012.html":return detail("99012",label="E-Birja",url="https://ebirja.uz/uz/tender/123")
+        if path=="/lot/99014.html":return detail("99014",label=mc,url="https://shaffofxarid.uz/tender/tenders/123")
         pytest.fail("Unexpected request: "+url)
     report=tc.new_report()
     rows=pp.collect_tenderinfo(report,reader=read,origin=origin)
@@ -174,16 +174,16 @@ def test_targeted_tenderinfo_channel_reads_only_selected_origin(monkeypatch,orig
     assert all(u.startswith(pp.TI+"/") for u in calls)
     assert sum("/lot/" in u for u in calls)==1
     assert [u.removeprefix(pp.TI) for u in calls if "/manba/" in u]==[
-        path for path,key in pp.MANBA_ORIGINS.items() if key==origin]
-    assert pp.TI+"/soha/qurilish" in calls
-    assert pp.TI+"/manba/ebirja" not in calls and pp.TI+"/manba/shaffof" not in calls
+        path+".html" for path,key in pp.MANBA_ORIGINS.items() if key==origin]
+    assert pp.TI+"/soha/qurilish.html" in calls
+    assert pp.TI+"/manba/ebirja.html" not in calls and pp.TI+"/manba/shaffof.html" not in calls
 
 
 def test_mc_exact_label_and_verified_original_links():
     mc=pp.ORIGINS["shaffof"][0]
     report=tc.new_report()
     _,_,rows=pp.parse_tenderinfo_list(listing(card("99020",mc),card("99021",LABEL)),
-                                     "/manba/tender-mc",report)
+                                     "/manba/tender-mc.html",report)
     assert len(rows)==1 and report["invalid_reasons"]=={"UNKNOWN_ORIGIN":1}
     assert rows[0]["origin_name"]==mc and rows[0]["notice_status"]==""
     for url in ("https://tender.mc.uz/tender-list/tender/123/view",
@@ -197,8 +197,8 @@ def test_mc_exact_label_and_verified_original_links():
         with pytest.raises(DiagnosticProblem,match="ссылка"):
             pp.parse_tenderinfo_detail(detail("99020",mc,url),rows[0])
     with pytest.raises(DiagnosticProblem,match="раздел"):
-        pp.parse_tenderinfo_list(listing(card("99020",mc)),"/manba/shaffof",tc.new_report())
-    assert pp.parse_tenderinfo_list(listing(card("99020",mc)),"/manba/e-birja",tc.new_report())[2]==[]
+        pp.parse_tenderinfo_list(listing(card("99020",mc)),"/manba/shaffof.html",tc.new_report())
+    assert pp.parse_tenderinfo_list(listing(card("99020",mc)),"/manba/e-birja.html",tc.new_report())[2]==[]
 
 
 def test_ebirja_dedicated_list_adds_cards_not_in_thematic_lists(monkeypatch):
@@ -207,7 +207,7 @@ def test_ebirja_dedicated_list_adds_cards_not_in_thematic_lists(monkeypatch):
     e=pp.ORIGINS["ebirja"][0]
     def read(url,types):
         if url.endswith("robots.txt"):return b"User-agent: *\nAllow: /"
-        if url.endswith("/manba/e-birja"):return listing(card("99121",e),card("99122",e))
+        if url.endswith("/manba/e-birja.html"):return listing(card("99121",e),card("99122",e))
         if "/soha/" in url:return listing(card("99121",e))
         pytest.fail("Unexpected request: "+url)
     report=tc.new_report()
@@ -255,17 +255,17 @@ def test_targeted_channels_share_cards_visibility_and_feedback(monkeypatch):
     xid,eid,mid="990000000011","990000000012","990000000014"
     q="Synthetic origin-channel DTH compressor"
     monkeypatch.setattr(pp.time,"sleep",lambda _:None)
-    monkeypatch.setattr(pp,"LISTS",{"/manba/uzex-auksion":x,"/manba/e-birja":e,"/manba/tender-mc":m,"/soha/uskunalar":"Оборудование"})
+    monkeypatch.setattr(pp,"LISTS",{"/manba/uzex-auksion.html":x,"/manba/e-birja.html":e,"/manba/tender-mc.html":m,"/soha/uskunalar.html":"Оборудование"})
     def read(url,types):
         if url.endswith("/robots.txt"):return b"User-agent: *\nAllow: /"
-        if url.endswith("/manba/uzex-auksion"):return listing(card(xid,x,title=q))
-        if url.endswith("/manba/e-birja"):return listing(card(eid,e,title=q))
-        if url.endswith("/manba/tender-mc"):return listing(card(mid,m,title=q))
-        if url.endswith("/soha/uskunalar"):return listing(card(xid,x,title=q),card(eid,e,title=q),card(mid,m,title=q))
+        if url.endswith("/manba/uzex-auksion.html"):return listing(card(xid,x,title=q))
+        if url.endswith("/manba/e-birja.html"):return listing(card(eid,e,title=q))
+        if url.endswith("/manba/tender-mc.html"):return listing(card(mid,m,title=q))
+        if url.endswith("/soha/uskunalar.html"):return listing(card(xid,x,title=q),card(eid,e,title=q),card(mid,m,title=q))
         deadline=(tc.today_uz()+timedelta(days=10)).strftime("%d.%m.%Y")+" 23:59"
-        if url.endswith("/lot/"+xid):return detail(xid,label=x,url="https://xarid.uzex.uz/auction/detail/123",deadline=deadline)
-        if url.endswith("/lot/"+eid):return detail(eid,label=e,url="https://ebirja.uz/uz/tender/456",deadline=deadline)
-        if url.endswith("/lot/"+mid):return detail(mid,label=m,url="https://shaffofxarid.uz/tender/tenders/789",deadline=deadline)
+        if url.endswith("/lot/"+xid+".html"):return detail(xid,label=x,url="https://xarid.uzex.uz/auction/detail/123",deadline=deadline)
+        if url.endswith("/lot/"+eid+".html"):return detail(eid,label=e,url="https://ebirja.uz/uz/tender/456",deadline=deadline)
+        if url.endswith("/lot/"+mid+".html"):return detail(mid,label=m,url="https://shaffofxarid.uz/tender/tenders/789",deadline=deadline)
         pytest.fail("Unexpected request: "+url)
     monkeypatch.setattr(pp,"fetch",read)
     def switch(s,enabled):
@@ -326,3 +326,18 @@ def test_targeted_channels_share_cards_visibility_and_feedback(monkeypatch):
             for s in (ti,xarid,ebirja,mc):
                 conn.execute("UPDATE tender_sources SET search_enabled=%s,enabled=%s,next_run_at=%s WHERE id=%s",
                              (s["search_enabled"],s["enabled"],s["next_run_at"],s["id"]))
+
+def test_static_urls_only_for_tenderinfo():
+    assert pp.tenderinfo_url(pp.TI+"/manba/e-birja")==pp.TI+"/manba/e-birja.html"
+    assert pp.tenderinfo_url(pp.TI+"/soha/uskunalar.html")==pp.TI+"/soha/uskunalar.html"
+    assert pp.tenderinfo_url(pp.TI+"/robots.txt")==pp.TI+"/robots.txt"
+    assert pp.tenderinfo_url("https://example.invalid/lot/123")=="https://example.invalid/lot/123"
+    assert pp.tenderinfo_url(pp.TI+"/lot/123?token=x")==pp.TI+"/lot/123?token=x"
+
+def test_legacy_and_static_links_have_same_identity():
+    raw=listing(card())
+    legacy=raw.replace(b"/lot/99001.html",b"/lot/99001")
+    rows=[pp.parse_tenderinfo_list(value,"/manba/xt-tanlov.html",tc.new_report())[2][0]
+          for value in (raw,legacy)]
+    assert rows[0]["external_id"]==rows[1]["external_id"]=="99001"
+    assert rows[0]["url"]==rows[1]["url"]==pp.TI+"/lot/99001.html"
