@@ -54,8 +54,8 @@ def parse_listing(raw, section, page, today, report):
     cards=main.select("article.procedure-card") if main else []
     # Accept an empty section only with the exact observed heading/message.
     # A login wall, SPA shell or changed markup is still an error.
-    if (not cards and main and text(main.find("h1"),100)==SECTIONS[section]
-            and any(text(p,200)=="Сейчас в этом разделе нет опубликованных позиций."
+    if (not cards and main and text(main.find("h1"),100) in ({SECTIONS[section],"Редукцион (аукцион)"} if section=="reduction" else {SECTIONS[section]})
+            and any(text(p,500).startswith("Сейчас в этом разделе нет опубликованных позиций.")
                     for p in main.find_all("p"))):
         return [],None
     if not cards or len(cards)>100:

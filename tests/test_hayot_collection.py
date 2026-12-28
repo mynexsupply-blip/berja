@@ -161,3 +161,12 @@ def test_explicit_empty_section_is_valid():
 def test_missing_or_wrong_empty_section_still_fails(raw):
     with pytest.raises(DiagnosticProblem):
         hc.parse_listing(raw,"local_reduction",1,date(2026,12,28),tc.new_report())
+
+
+@pytest.mark.parametrize("section,heading",[
+    ("local_reduction","Местный аукцион"),
+    ("reduction","Редукцион (аукцион)"),
+])
+def test_empty_section_with_public_explanatory_suffix(section,heading):
+    raw=f'<main><h1>{heading}</h1><p>Сейчас в этом разделе нет опубликованных позиций. Актуальные данные — на платформе Hayot Birja.</p></main>'
+    assert hc.parse_listing(raw,section,1,date(2026,12,28),tc.new_report())==([],None)
