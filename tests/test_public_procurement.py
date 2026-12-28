@@ -341,3 +341,25 @@ def test_legacy_and_static_links_have_same_identity():
           for value in (raw,legacy)]
     assert rows[0]["external_id"]==rows[1]["external_id"]=="99001"
     assert rows[0]["url"]==rows[1]["url"]==pp.TI+"/lot/99001.html"
+
+
+@pytest.mark.parametrize("href",[
+    "/lot/123", "/lot/123.html", "../lot/123.html",
+    "https://tenderinfo.uz/lot/123.html",
+])
+def test_published_relative_static_links(href):
+    assert pp.tenderinfo_lot_link(href,"/soha/uskunalar.html")==(
+        "123",pp.TI+"/lot/123.html")
+    raw=listing(card("123")).replace(b"/lot/123.html",href.encode())
+    report=tc.new_report()
+    row=pp.parse_tenderinfo_list(raw,"/soha/uskunalar.html",report)[2][0]
+    assert row["external_id"]=="123" and row["url"]==pp.TI+"/lot/123.html"
+    assert report["invalid"]==0
+
+@pytest.mark.parametrize("href",[
+    "https://evil.invalid/lot/123.html", "//evil.invalid/lot/123.html",
+    "/lot/123.html?token=x", "/lot/123.html#x",
+    "https://user@tenderinfo.uz/lot/123.html",
+])
+def test_relative_static_link_keeps_host_and_route_checks(href):
+    assert pp.tenderinfo_lot_link(href,"/soha/uskunalar.html") is None

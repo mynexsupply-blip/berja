@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 import re
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
@@ -52,6 +52,24 @@ def tenderinfo_url(url):
         if re.fullmatch(r"/(?:manba|soha)/[a-z0-9-]+|/lot/[0-9]{1,25}",u.path):
             return url+".html"
     return url
+
+
+def tenderinfo_lot_link(href, listing_path):
+    """Resolve root-relative, parent-relative and absolute published lot links."""
+    if not isinstance(href,str) or not href or len(href)>2000:
+        return None
+    if any(ord(c)<33 for c in href) or "\\" in href:
+        return None
+    try:
+        u=urlsplit(urljoin(TI+listing_path,href))
+        if (u.scheme!="https" or u.netloc!="tenderinfo.uz" or u.query or u.fragment):
+            return None
+        match=LOT.fullmatch(u.path)
+        if match:
+            return match[1],tenderinfo_url(TI+u.path)
+    except ValueError:
+        pass
+    return None
 
 
 class PublicReader:
@@ -134,15 +152,15 @@ def parse_tenderinfo_list(raw,path,report):
     for c in cards:
         report["received"]+=1
         a=c.select_one("h3 a[href]")
-        m=LOT.fullmatch(a["href"]) if a else None
+        parsed=tenderinfo_lot_link(a["href"],path) if a else None
         title=txt(a)
         who=c.select(".who > span")
         label=txt(who[-1]) if who else ""
         key=LABELS.get(label)
-        if not m or not title or not key or expected and expected!=key:
-            invalid(report,"NO_ID" if not m else "NO_TITLE" if not title else "UNKNOWN_ORIGIN")
+        if not parsed or not title or not key or expected and expected!=key:
+            invalid(report,"NO_ID" if not parsed else "NO_TITLE" if not title else "UNKNOWN_ORIGIN")
             continue
-        rows.append(dict(external_id=m[1],title=title,url=tenderinfo_url(TI+a["href"]),buyer=txt(who[0],500) if len(who)>1 else "",
+        rows.append(dict(external_id=parsed[0],title=title,url=parsed[1],buyer=txt(who[0],500) if len(who)>1 else "",
                          origin_name=ORIGINS[key][0],notice_type="TenderInfo — "+ORIGINS[key][0],notice_status="",track=True))
     return total,len(cards),rows
 
