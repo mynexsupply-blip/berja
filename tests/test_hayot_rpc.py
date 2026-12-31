@@ -171,3 +171,34 @@ def test_summary_refresh_does_not_erase_saved_positions():
     # title and description are the first two columns in the actual UPDATE.
     assert conn.updates[0][1][1]==existing["description"]
     assert conn.updates[0][1][-2]==checked
+
+
+@pytest.mark.parametrize("count,offsets", [(4,[0]),(100,[0,50,100]),(120,[0,50,100])])
+def test_null_count_reads_until_short_or_empty_page(count,offsets):
+    base,calls=responder(count)
+    def call(method,params):
+        data=base(method,params)
+        if method=="get_lots":
+            data["lots"][0]["fields"]["item_count"]["value"]=None
+            data["lots"][0]["fields"]["title"]=field(None)
+        return data
+    out,received=detail(ROW,call)
+    assert received==count and "detail_checked_at" in out
+    assert [p["offset"] for m,p in calls if m=="get_items"]==offsets
+
+
+@pytest.mark.parametrize("failure", ["empty","duplicate","limit","bad_count","missing_count"])
+def test_unknown_count_does_not_hide_empty_repeated_or_unbounded_results(failure):
+    base,_=responder(500 if failure=="limit" else 100)
+    def call(method,params):
+        data=base(method,params)
+        if method=="get_lots":
+            fields=data["lots"][0]["fields"]
+            fields["item_count"]=field("100" if failure=="bad_count" else None)
+            if failure=="missing_count":del fields["item_count"]
+        if method=="get_items":
+            if failure=="empty":return []
+            if failure=="duplicate" and params["offset"]:data[0]["item_id"]=1
+        return data
+    with pytest.raises(DiagnosticProblem):detail(ROW,call)
+    assert ROW["description"]=="Summary" and "detail_checked_at" not in ROW

@@ -57,18 +57,22 @@ def parse_lots(data, proc_id):
             raise problem("HAYOT_LOTS_FORMAT", "Некорректный номер лота Hayot.")
         fields = lot.get("fields")
         count = value(fields, "item_count") if isinstance(fields, dict) else None
-        if type(count) is not int or count < 0:
+        if (not isinstance(fields, dict) or not isinstance(fields.get("item_count"), dict)
+                or "value" not in fields["item_count"]
+                or count is not None and (type(count) is not int or count < 0)):
             raise problem("HAYOT_LOTS_FORMAT", "Не указано число позиций лота.")
         result.append((lot["id"], count))
     if len({i for i, _ in result}) != len(result):
         raise problem("HAYOT_ITEMS_DUPLICATE", "Повторяющиеся номера лотов Hayot.")
-    if not 0 < sum(n for _, n in result) <= MAX_ITEMS:
+    known = sum(n for _, n in result if n is not None)
+    if known > MAX_ITEMS or not known and all(n is not None for _, n in result):
         raise problem("HAYOT_ITEMS_LIMIT", "Число позиций пустое или превышает лимит подробной проверки.")
     return result
 
 
 def parse_items(data, lot_id, expected):
-    if not isinstance(data, list) or len(data) != expected:
+    if (not isinstance(data, list) or len(data) > PAGE_SIZE
+            or expected is not None and len(data) != expected):
         raise problem("HAYOT_ITEMS_COUNT", "Число полученных позиций не совпадает с ожидаемым.")
     result = []
     for item in data:
@@ -115,14 +119,23 @@ def detail(row, call):
             facts.append(text)
     seen = set()
     for lot_id, count in lots:
-        for offset in range(0, count, PAGE_SIZE):
+        for offset in range(0, MAX_ITEMS if count is None else count, PAGE_SIZE):
             items = parse_items(call("get_items", {"proc_id": proc_id, "lot_id": lot_id,
-                                "offset": offset, "limit": PAGE_SIZE}), lot_id, min(PAGE_SIZE, count-offset))
+                                "offset": offset, "limit": PAGE_SIZE}), lot_id, None if count is None else min(PAGE_SIZE, count-offset))
             for key, text in items:
                 if key in seen:
                     raise problem("HAYOT_ITEMS_DUPLICATE", "Повтор позиций при обходе страниц Hayot.")
                 seen.add(key)
                 facts.append(text)
+                if len(seen) > MAX_ITEMS:
+                    raise problem("HAYOT_ITEMS_LIMIT", "Превышен лимит позиций процедуры Hayot.")
+            if count is None:
+                if len(items) < PAGE_SIZE:
+                    break
+                if offset + PAGE_SIZE >= MAX_ITEMS:
+                    raise problem("HAYOT_ITEMS_LIMIT", "Не достигнут конец списка Hayot в пределах лимита.")
+    if not seen:
+        raise problem("HAYOT_ITEMS_EMPTY", "Hayot не вернул позиции; прежнее описание сохранено.")
     # Build a replacement, never append previously enriched text on refresh.
     description = "\n".join(facts)
     if len(description) > 20000:
