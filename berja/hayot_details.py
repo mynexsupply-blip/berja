@@ -1,4 +1,4 @@
-"""Bounded extraction of labelled fields from anonymous Hayot detail HTML."""
+"""Bounded anonymous Hayot RPC enrichment, plus legacy HTML parser."""
 from datetime import datetime, timezone
 import re
 from urllib.parse import urlsplit
@@ -45,27 +45,52 @@ def parse_detail(raw, row):
     return {"description":((row.get("description") or "")+"\n"+"\n".join(facts))[:20000],
             "detail_checked_at":datetime.now(timezone.utc)}
 
-def enrich(rows, report, *, score, previous, reader, check_active, remaining):
+def enrich(rows, report, *, score, previous, reader, check_active, remaining, poster=None):
     from berja.public_procurement import PublicReader
+    from berja.diagnostics import DiagnosticProblem, event
+    from berja.hayot_rpc import ROOT, ENDPOINT, detail, decode
+    from berja.webimport import fetch
     candidates=[r for r in rows if score(r)>0]
     candidates.sort(key=lambda r:(previous.get(r["external_id"]) is not None,
                                   previous[r["external_id"]].timestamp() if previous.get(r["external_id"]) else 0,
                                   -score(r)))
     report["hayot_details_attempted"]=0
     report["hayot_details_fetched"]=0
-    if not candidates or remaining()<5:
+    report["hayot_items_fetched"]=0
+    report["hayot_rpc_requests"]=0
+    if not candidates or remaining()<15:
         return
-    from berja.diagnostics import DiagnosticProblem,event
+    post=poster or (lambda url,types,body:fetch(url,types,json_body=body))
     try:
-        public=PublicReader("https://xt-xarid.uz",reader,check_active)
+        public=PublicReader(ROOT,reader,check_active)
+        def call(method, params):
+            check_active()
+            if remaining() < public.delay+12 or report["hayot_rpc_requests"] >= 24:
+                raise problem("TIME_LIMIT", "Достигнут лимит подробной проверки Hayot.")
+            body={"id":1,"jsonrpc":"2.0","method":method,"params":params}
+            report["hayot_rpc_requests"]+=1
+            return decode(public.get(ENDPOINT,("application/json",),
+                          reader=lambda url,types:post(url,types,body)))
         for row in candidates[:MAX_DETAILS]:
-            if remaining()<=public.delay+2:
+            if remaining()<public.delay+12:
                 break
             report["hayot_details_attempted"]+=1
-            row.update(parse_detail(public.get(row["url"],("text/html","application/xhtml+xml")),row))
-            report["hayot_details_fetched"]+=1
+            try:
+                update,count=detail(row,call)
+                check_active()
+                row.update(update)
+                row["_summary_only"]=False
+                report["hayot_details_fetched"]+=1
+                report["hayot_items_fetched"]+=count
+            except DiagnosticProblem as exc:
+                if exc.code=="SEARCH_DISABLED":
+                    raise
+                report["partial"]=True
+                event(report,exc,ENDPOINT,locator=row["external_id"])
+                if exc.http_status in (401,403,429,503) or exc.code in {"TIME_LIMIT","ROBOTS_BLOCKED"}:
+                    break
     except DiagnosticProblem as exc:
         if exc.code=="SEARCH_DISABLED":
             raise
         report["partial"]=True
-        event(report,exc,"https://xt-xarid.uz")
+        event(report,exc,ROOT)

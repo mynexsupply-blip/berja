@@ -424,6 +424,7 @@ function tenderJobInfo(j){
    body.append(info)
  }
  if(r.details_limit)body.append(el("small",`Уникальных карточек: ${r.unique_cards||0} · Подробностей за запуск: ${r.details_fetched||0} из ${r.details_limit} · ${r.etender_sections||r.tanlo_lists?"С подробностями":"Всего со ссылкой"}: ${r.details_available||0}`,"muted"));
+ if(r.hayot_details_attempted!==undefined)body.append(el("small",`Подробности Hayot: ${r.hayot_details_fetched||0} из ${r.hayot_details_attempted||0} закупок · Позиций получено: ${r.hayot_items_fetched||0} · Запросов API: ${r.hayot_rpc_requests||0}`,"muted"));
  if(r.sections){
    const names={tender:"Тендеры",selection:"Отборы",request_proposals:"Запросы предложений",reduction:"Аукционы",local_reduction:"Местные аукционы"};
    const statuses={complete:"Обработан",partial:"Частично",limited:"Лимит страниц",error:"Ошибка",blocked:"Запрещён",pending:"Не завершён"};

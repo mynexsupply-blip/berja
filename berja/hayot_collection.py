@@ -102,7 +102,7 @@ def parse_listing(raw, section, page, today, report):
         track=not (published or deadline) or any(d and d>=cutoff for d in (published,deadline))
         if not track: report["excluded"]+=1
         rows.append(dict(external_id=match.group(1),title=title,url=link["href"],buyer=buyer,
-            description="\n".join(([region] if region else [])+visible)[:20000],
+            description="\n".join(([region] if region else [])+visible)[:20000], _summary_only=True,
             reference_no=match[1] if "auction-card" in card.get("class",[]) else "",project_name="",notice_type=SECTIONS[section],notice_status="",
             published_on=published,deadline_on=deadline,deadline_local_time=deadline_time,track=track))
     if not rows:
@@ -235,3 +235,4 @@ def collect_hayot(report, *, check_active=lambda:None, reader=None, now=None,
     enrich(list(result.values()),report,score=score,previous=previous or {},reader=read,
            check_active=check_active,remaining=lambda:MAX_SECONDS-(time.monotonic()-start))
     return list(result.values())
+

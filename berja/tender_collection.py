@@ -241,6 +241,8 @@ def persist(conn, source_id, data, report):
         # evidence and must never reopen an explicitly closed saved procedure.
         if existing and not row.get("notice_status") and existing["notice_status"]:
             row={**row,"notice_status":existing["notice_status"]}
+        if existing and row.get("_summary_only") and existing["detail_checked_at"]:
+            row={**row,"description":existing["description"]}
         values = tuple(row.get(k,existing[k] if existing else None if k in dates else "") for k in keys)
         ai_candidate=bool(ai_matcher and row.get("track") and not exclusion_reason((row.get("title") or "")+" "+(row.get("description") or ""),ai_rules) and max((h["weight"] for h in ai_matcher.match((row.get("title") or "")+" "+(row.get("description") or ""))),default=0)>=ai_policy["minimum_match_weight"])
         checked=row.get("origin_checked_at",existing["origin_checked_at"] if existing else None)
@@ -504,3 +506,4 @@ def run_once():
             conn.execute("""UPDATE tender_jobs SET status='failed',error=%s,report=%s,finished_at=now()
                 WHERE id=%s AND status='processing'""",(exc.code+": "+str(exc),jsonb(report),job["id"]))
     return True
+
