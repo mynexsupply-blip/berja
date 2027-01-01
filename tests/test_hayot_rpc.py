@@ -187,7 +187,7 @@ def test_null_count_reads_until_short_or_empty_page(count,offsets):
     assert [p["offset"] for m,p in calls if m=="get_items"]==offsets
 
 
-@pytest.mark.parametrize("failure", ["empty","duplicate","limit","bad_count","missing_count"])
+@pytest.mark.parametrize("failure", ["empty","duplicate","limit","bad_count"])
 def test_unknown_count_does_not_hide_empty_repeated_or_unbounded_results(failure):
     base,_=responder(500 if failure=="limit" else 100)
     def call(method,params):
@@ -195,10 +195,53 @@ def test_unknown_count_does_not_hide_empty_repeated_or_unbounded_results(failure
         if method=="get_lots":
             fields=data["lots"][0]["fields"]
             fields["item_count"]=field("100" if failure=="bad_count" else None)
-            if failure=="missing_count":del fields["item_count"]
         if method=="get_items":
             if failure=="empty":return []
             if failure=="duplicate" and params["offset"]:data[0]["item_id"]=1
         return data
     with pytest.raises(DiagnosticProblem):detail(ROW,call)
     assert ROW["description"]=="Summary" and "detail_checked_at" not in ROW
+
+
+def test_empty_lot_fields_use_unknown_count_pagination():
+    base,calls=responder(120)
+    def call(method,params):
+        data=base(method,params)
+        if method=="get_lots":data["lots"][0]["fields"]={}
+        return data
+    out,count=detail(ROW,call)
+    assert count==120 and "позиция 120" in out["description"]
+    assert [p["offset"] for m,p in calls if m=="get_items"]==[0,50,100]
+
+
+@pytest.mark.parametrize("fields", [None,[],{"item_count":{}},{"item_count":None},
+                                    {"item_count":{"value":True}}])
+def test_malformed_present_fields_remain_errors(fields):
+    base,_=responder(1)
+    def call(method,params):
+        data=base(method,params)
+        if method=="get_lots":data["lots"][0]["fields"]=fields
+        return data
+    with pytest.raises(DiagnosticProblem):detail(ROW,call)
+
+
+@pytest.mark.parametrize("spec_length,oversize", [(300,False),(2000,True)])
+def test_long_item_lists_are_saved_in_full_with_a_bounded_upper_limit(spec_length,oversize):
+    from berja.hayot_rpc import MAX_TEXT
+    base,_=responder(120)
+    def call(method,params):
+        data=base(method,params)
+        if method=="get_items":
+            for r in data:
+                r["fields"]["spec"]=field("S"*spec_length)
+                r["fields"].pop("spec_l2")
+        return data
+    if oversize:
+        with pytest.raises(DiagnosticProblem) as exc:detail(ROW,call)
+        assert exc.value.code=="HAYOT_TEXT_LIMIT"
+        assert "detail_checked_at" not in ROW
+    else:
+        out,count=detail(ROW,call)
+        assert count==120 and 20000<len(out["description"])<=MAX_TEXT
+        assert "позиция 120" in out["description"]
+        assert out["description"].count("S"*spec_length)==120

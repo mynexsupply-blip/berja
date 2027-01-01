@@ -10,6 +10,7 @@ ENDPOINT = ROOT + "/urpc"
 PAGE_SIZE = 50
 MAX_ITEMS = 500
 MAX_LOTS = 20
+MAX_TEXT = 200000
 
 
 def valid_request(body):
@@ -56,11 +57,16 @@ def parse_lots(data, proc_id):
         if not isinstance(lot, dict) or type(lot.get("id")) is not int or not 0 < lot["id"] < 10**20:
             raise problem("HAYOT_LOTS_FORMAT", "Некорректный номер лота Hayot.")
         fields = lot.get("fields")
-        count = value(fields, "item_count") if isinstance(fields, dict) else None
-        if (not isinstance(fields, dict) or not isinstance(fields.get("item_count"), dict)
-                or "value" not in fields["item_count"]
-                or count is not None and (type(count) is not int or count < 0)):
-            raise problem("HAYOT_LOTS_FORMAT", "Не указано число позиций лота.")
+        if not isinstance(fields, dict):
+            raise problem("HAYOT_LOTS_FORMAT", "Некорректная структура полей лота Hayot.")
+        # The public API also returns an empty fields object, without item_count.
+        # Missing count is unknown, never zero. A malformed present field is an error.
+        if "item_count" in fields and (not isinstance(fields["item_count"], dict)
+                                       or "value" not in fields["item_count"]):
+            raise problem("HAYOT_LOTS_FORMAT", "Некорректное поле количества позиций Hayot.")
+        count = value(fields, "item_count")
+        if count is not None and (type(count) is not int or count < 0):
+            raise problem("HAYOT_LOTS_FORMAT", "Некорректное число позиций лота Hayot.")
         result.append((lot["id"], count))
     if len({i for i, _ in result}) != len(result):
         raise problem("HAYOT_ITEMS_DUPLICATE", "Повторяющиеся номера лотов Hayot.")
@@ -138,8 +144,8 @@ def detail(row, call):
         raise problem("HAYOT_ITEMS_EMPTY", "Hayot не вернул позиции; прежнее описание сохранено.")
     # Build a replacement, never append previously enriched text on refresh.
     description = "\n".join(facts)
-    if len(description) > 20000:
-        raise problem("HAYOT_TEXT_LIMIT", "Полный состав превышает лимит текста; сокращённый список сохранён.")
+    if len(description) > MAX_TEXT:
+        raise problem("HAYOT_TEXT_LIMIT", f"Полный состав превышает лимит {MAX_TEXT} символов; прежнее описание сохранено.")
     out = {"description": description, "detail_checked_at": datetime.now(timezone.utc)}
     # Only codes observed in the public status reference; unknown stages stay unknown.
     status = {"open": "published", "close": "closed", "cancel": "cancelled",
