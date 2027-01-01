@@ -56,10 +56,10 @@ def parse_lots(data, proc_id):
     for lot in lots:
         if not isinstance(lot, dict) or type(lot.get("id")) is not int or not 0 < lot["id"] < 10**20:
             raise problem("HAYOT_LOTS_FORMAT", "Некорректный номер лота Hayot.")
-        fields = lot.get("fields")
+        fields = lot.get("fields", {})
         if not isinstance(fields, dict):
             raise problem("HAYOT_LOTS_FORMAT", "Некорректная структура полей лота Hayot.")
-        # The public API also returns an empty fields object, without item_count.
+        # The public API may omit fields entirely or return an empty object.
         # Missing count is unknown, never zero. A malformed present field is an error.
         if "item_count" in fields and (not isinstance(fields["item_count"], dict)
                                        or "value" not in fields["item_count"]):

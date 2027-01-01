@@ -245,3 +245,20 @@ def test_long_item_lists_are_saved_in_full_with_a_bounded_upper_limit(spec_lengt
         assert count==120 and 20000<len(out["description"])<=MAX_TEXT
         assert "позиция 120" in out["description"]
         assert out["description"].count("S"*spec_length)==120
+
+
+@pytest.mark.parametrize("count", [0,1,100,120])
+def test_lot_stub_without_fields_reads_items_with_existing_safety_checks(count):
+    base,calls=responder(count)
+    def call(method,params):
+        if method=="get_lots":
+            return {"proc_id":123,"lots":[{"opts":{},"id":1}]}
+        return base(method,params)
+    if count==0:
+        with pytest.raises(DiagnosticProblem) as exc:detail(ROW,call)
+        assert exc.value.code=="HAYOT_ITEMS_EMPTY"
+    else:
+        out,received=detail(ROW,call)
+        assert received==count and f"позиция {count}:" in out["description"]
+        assert "detail_checked_at" in out
+    assert [p["offset"] for m,p in calls if m=="get_items"]==list(range(0,count+1,50))
