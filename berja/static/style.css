@@ -105,3 +105,33 @@
 .platform-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
 #tender-platforms td:first-child .source-control{min-width:180px;max-width:250px}
 @media(max-width:850px){.platform-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Tender workspace uses the available main area, with no sideways table navigation. */
+.workspace.workspace-wide{width:100%;max-width:none;margin:0}
+.ranked-lots .tablewrap{width:100%;overflow:visible}
+.ranked-lots table{table-layout:fixed;width:100%;white-space:normal}
+.ranked-lots th,.ranked-lots td{white-space:normal;overflow-wrap:anywhere;max-width:none;overflow:visible;text-overflow:clip;padding:12px 10px}
+.ranked-lots th:nth-child(1){width:25%}
+.ranked-lots th:nth-child(2){width:12%}
+.ranked-lots th:nth-child(3){width:11%}
+.ranked-lots th:nth-child(4){width:11%}
+.ranked-lots th:nth-child(5){width:12%}
+.ranked-lots th:nth-child(6){width:20%}
+.ranked-lots th:nth-child(7){width:9%}
+.ranked-lots .tender-title,.ranked-lots .tender-priority,.ranked-lots .rank-evidence,.ranked-lots .tender-feedback{min-width:0;max-width:100%}
+.ranked-lots td>*{min-width:0;max-width:100%}
+.ranked-lots button,.ranked-lots .tag{white-space:normal;overflow-wrap:anywhere;max-width:100%}
+.ranked-lots .tender-details p{max-height:none;overflow:visible}
+@media(max-width:1200px){
+ .ranked-lots table,.ranked-lots tbody{display:block}
+ .ranked-lots thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .ranked-lots tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px;padding:16px 0;border-top:1px solid var(--line)}
+ .ranked-lots td{display:block;width:auto;border-top:0}
+ .ranked-lots td::before{content:attr(data-label);display:block;font-size:11px;font-weight:700;color:var(--muted);margin-bottom:6px}
+ .ranked-lots td:first-child{grid-column:1/-1}
+}
+@media(max-width:600px){
+ .ranked-lots tbody tr{grid-template-columns:minmax(0,1fr)}
+ .workspace-wide .rank-selects{grid-template-columns:minmax(0,1fr)}
+ .workspace-wide .tender-filter input{min-width:0;flex-basis:100%}
+}

@@ -146,3 +146,104 @@ def test_first_pages_before_pagination():
     assert calls[:5]==[hc.ROOT+"/procedure/"+s for s in hc.SECTIONS]
     assert len(rows)==10 and not report["partial"]
     assert all(r["pages"]==2 for r in report["sections"].values())
+
+
+def test_explicit_empty_section_is_valid():
+    raw='<main><h1>Местный аукцион</h1><p>Сейчас в этом разделе нет опубликованных позиций.</p></main>'
+    rows,nxt=hc.parse_listing(raw,"local_reduction",1,date(2026,12,28),tc.new_report())
+    assert rows==[] and nxt is None
+
+@pytest.mark.parametrize("raw",[
+    '<main><h1>Отбор</h1><p>Сейчас в этом разделе нет опубликованных позиций.</p></main>',
+    '<main><h1>Местный аукцион</h1><p>Войдите в систему</p></main>',
+    '<h1>Местный аукцион</h1><p>Сейчас в этом разделе нет опубликованных позиций.</p>',
+])
+def test_missing_or_wrong_empty_section_still_fails(raw):
+    with pytest.raises(DiagnosticProblem):
+        hc.parse_listing(raw,"local_reduction",1,date(2026,12,28),tc.new_report())
+
+
+@pytest.mark.parametrize("section,heading",[
+    ("local_reduction","Местный аукцион"),
+    ("reduction","Редукцион (аукцион)"),
+])
+def test_empty_section_with_public_explanatory_suffix(section,heading):
+    raw=f'<main><h1>{heading}</h1><p>Сейчас в этом разделе нет опубликованных позиций. Актуальные данные — на платформе Hayot Birja.</p></main>'
+    assert hc.parse_listing(raw,section,1,date(2026,12,28),tc.new_report())==([],None)
+
+
+def auction_listing(ident="123",published_id="123"):
+    return f'''<main><h1>Список аукционов</h1><section class="auction-list">
+      <article class="auction-card"><header><h2><a href="https://xt-xarid.uz/procedure/{ident}/core">Аукцион №{published_id}: Synthetic bucket</a></h2>
+      <p>Завершение: <strong>31.12.2026 14:42</strong></p></header>
+      <p>Регион: Test region</p><div class="goods"><p>Объекты закупки (1):</p>
+      <ul><li>Synthetic bucket model TEST-1</li></ul></div></article>
+      </section></main>'''
+
+def test_auction_specific_card_schema():
+    rows,nxt=hc.parse_listing(auction_listing(),"reduction",1,date(2026,12,28),tc.new_report())
+    assert len(rows)==1 and nxt is None
+    assert rows[0]["external_id"]==rows[0]["reference_no"]=="123"
+    assert rows[0]["deadline_on"]==date(2026,12,31)
+    assert rows[0]["deadline_local_time"]=="14:42"
+    assert rows[0]["notice_type"]=="Аукцион" and rows[0]["notice_status"]==""
+    assert "TEST-1" in rows[0]["description"]
+
+def test_auction_id_and_section_must_match():
+    report=tc.new_report()
+    with pytest.raises(DiagnosticProblem):
+        hc.parse_listing(auction_listing(published_id="456"),"reduction",1,date(2026,12,28),report)
+    assert report["invalid_reasons"]=={"AUCTION_ID_MISMATCH":1}
+    with pytest.raises(DiagnosticProblem):
+        hc.parse_listing(auction_listing(),"tender",1,date(2026,12,28),tc.new_report())
+
+
+def continuation_reader(calls, *, last=6, failure=None):
+    from urllib.parse import urlsplit,parse_qs
+    def read(url,types):
+        if url.endswith("robots.txt"):
+            return b"User-agent: *\nAllow: /"
+        page=int(parse_qs(urlsplit(url).query).get("page",["1"])[0])
+        calls.append(page)
+        if page==4 and failure:
+            raise DiagnosticProblem("Synthetic failure",code="HTTP_404" if failure==404 else "TIMEOUT",
+                                    http_status=404 if failure==404 else None)
+        raw=listing(ident=str(900000+page),next_page=page<last)
+        return raw.replace(b"page=2",f"page={page+1}".encode())
+    return read
+
+
+def test_saved_pagination_refreshes_head_and_rotates_tail(monkeypatch):
+    monkeypatch.setattr(hc,"SECTIONS",{"tender":"Тендер"})
+    monkeypatch.setattr(hc.time,"sleep",lambda _:None)
+    expected=[([1,2,3],4),([1,4,5],6),([1,6],1),([1,2,3],4)]
+    state={}
+    for pages,next_page in expected:
+        calls=[];report=tc.new_report()
+        hc.collect_hayot(report,reader=continuation_reader(calls),now=date(2026,12,28),next_pages=state)
+        assert calls==pages
+        progress=report["pagination"]["tender"]
+        assert progress["next_page"]==next_page and progress["pages_read"]==pages
+        assert progress["cycle_complete"]==(next_page==1)
+        state={"tender":next_page}
+
+
+@pytest.mark.parametrize("failure,next_page",[(True,4),(404,1)])
+def test_cursor_stays_on_failed_page_or_restarts_missing_page(monkeypatch,failure,next_page):
+    monkeypatch.setattr(hc,"SECTIONS",{"tender":"Тендер"})
+    monkeypatch.setattr(hc.time,"sleep",lambda _:None)
+    calls=[];report=tc.new_report()
+    rows=hc.collect_hayot(report,reader=continuation_reader(calls,failure=failure),
+                          now=date(2026,12,28),next_pages={"tender":4})
+    assert calls==[1,4] and len(rows)==1
+    assert report["partial"] and report["pagination"]["tender"]["next_page"]==next_page
+
+
+def test_shrinking_list_resets_tail_after_head(monkeypatch):
+    monkeypatch.setattr(hc,"SECTIONS",{"tender":"Тендер"})
+    monkeypatch.setattr(hc.time,"sleep",lambda _:None)
+    calls=[];report=tc.new_report()
+    hc.collect_hayot(report,reader=continuation_reader(calls,last=1),
+                     now=date(2026,12,28),next_pages={"tender":6})
+    assert calls==[1]
+    assert report["pagination"]["tender"]["next_page"]==1

@@ -46,16 +46,22 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             raise
 
 def fetch(url, types, *, json_body=None):
-    # Only the verified public read-only Etender listing uses POST. This is
-    # not a general HTTP client for arbitrary user-provided POST targets.
+    # POST is restricted to observed, read-only procurement methods.
     if json_body is not None:
-        if (url != "https://apietender.uzex.uz/api/common/TradeList" or
-                not isinstance(json_body,dict) or set(json_body)!={"From","To","TypeId","System_Id"} or
-                any(type(v) is not int for v in json_body.values()) or
-                json_body["TypeId"] not in (1,2) or json_body["System_Id"]!=0 or
-                not 1<=json_body["From"]<=json_body["To"]<=800 or
-                json_body["To"]-json_body["From"]>=20):
-            raise DiagnosticProblem("Недопустимый запрос списка Etender.",stage="tender_source",code="BAD_LIST_REQUEST")
+        etender = (url == "https://apietender.uzex.uz/api/common/TradeList"
+                   and isinstance(json_body, dict)
+                   and set(json_body) == {"From", "To", "TypeId", "System_Id"}
+                   and all(type(v) is int for v in json_body.values())
+                   and json_body["TypeId"] in (1, 2) and json_body["System_Id"] == 0
+                   and 1 <= json_body["From"] <= json_body["To"] <= 800
+                   and json_body["To"] - json_body["From"] < 20)
+        hayot = False
+        if url == "https://api.xt-xarid.uz/urpc":
+            from berja.hayot_rpc import valid_request
+            hayot = valid_request(json_body)
+        if not (etender or hayot):
+            raise DiagnosticProblem("Недопустимый запрос публичного API закупок.",
+                                    stage="tender_source", code="BAD_LIST_REQUEST")
     u=public_url(url)
     try: ips=public_ips(u.hostname)
     except OSError as exc: raise network_problem(exc,"website") from None
@@ -64,6 +70,8 @@ def fetch(url, types, *, json_body=None):
     try:
         target=(u.path or '/')+('?' + u.query if u.query else '')
         headers={'User-Agent':AGENT,'Accept':', '.join(types),'Accept-Encoding':'identity'}
+        if json_body is not None and url == 'https://api.xt-xarid.uz/urpc':
+            headers['X-DBRPC-Language']='ru_RU'
         if json_body is None:
             conn.request('GET',target,headers=headers)
         else:
@@ -183,3 +191,4 @@ def website_bytes(url):
         if delay>30: raise ImportProblem('Интервал robots.txt требует отдельного расписания.')
         time.sleep(max(1,delay))
     return fetch(url,('text/html','application/xhtml+xml'))
+

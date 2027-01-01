@@ -203,8 +203,195 @@ class TenderPreview(BaseModel):
 @app.post('/api/search-dictionary/preview')
 def dictionary_preview(data:TenderPreview):
     from berja.search_dictionary import vocabulary,match
-    with db() as conn: hits=match(data.text,vocabulary(conn))
-    return {"hits":hits[:100],"score":max((h["weight"] for h in hits),default=0)}
+    from berja.tender_relevance import load_search_rules,exclusion_reason
+    with db() as conn:
+        hits=match(data.text,vocabulary(conn))
+        excluded=exclusion_reason(data.text,load_search_rules(conn))
+    return {"hits":hits[:100],"score":max((h["weight"] for h in hits),default=0),
+            "exclusion_reason":excluded}
+
+class TenderSearchRuleInput(BaseModel):
+    rule_type:Literal['include','exclude','allow','context']
+    group_name:str=Field(min_length=1,max_length=150)
+    term:str=Field(min_length=2,max_length=500)
+    category:str=Field(default='',max_length=200)
+    weight:int=Field(default=65,ge=0,le=100)
+    language:Literal['ru','uz_lat','uz_cyrl','en','brand','und']='und'
+    reason_code:str=Field(default='',max_length=80)
+    enabled:bool=True
+
+
+@app.get('/api/tender-search-rules')
+def tender_search_rules(q:str=Query('',max_length=200),offset:int=Query(0,ge=0)):
+    pattern='%'+q.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
+    with db() as conn:
+        total=conn.execute("""SELECT count(*) AS n FROM tender_search_rules
+            WHERE term ILIKE %s OR group_name ILIKE %s OR category ILIKE %s""",(pattern,pattern,pattern)).fetchone()['n']
+        rows=conn.execute("""SELECT * FROM tender_search_rules
+            WHERE term ILIKE %s OR group_name ILIKE %s OR category ILIKE %s
+            ORDER BY group_name,rule_type,term,id LIMIT 100 OFFSET %s""",
+            (pattern,pattern,pattern,offset)).fetchall()
+    return {'total':total,'rows':rows}
+
+
+@app.post('/api/tender-search-rules',status_code=201)
+def create_tender_search_rule(data:TenderSearchRuleInput,request:Request):
+    values=data.model_dump()
+    values['group_name']=values['group_name'].strip()
+    values['term']=values['term'].strip()
+    values['category']=values['category'].strip()
+    values['reason_code']=values['reason_code'].strip()
+    if not values['group_name'] or not values['term']:
+        raise HTTPException(422,'Укажите группу и поисковый термин.')
+    if values['rule_type']=='include' and values['weight']<1:
+        raise HTTPException(422,'Для поискового термина задайте вес от 1 до 100.')
+    if values['rule_type']=='exclude' and not values['reason_code']:
+        values['reason_code']='excluded_scope'
+    with db() as conn:
+        row=conn.execute("""INSERT INTO tender_search_rules
+            (rule_type,group_name,term,category,weight,language,reason_code,enabled)
+            VALUES(%(rule_type)s,%(group_name)s,%(term)s,%(category)s,%(weight)s,%(language)s,%(reason_code)s,%(enabled)s)
+            RETURNING *""",values).fetchone()
+        conn.execute("UPDATE tender_ai_policy SET updated_at=now() WHERE id=1")
+        audit(conn,request.state.actor,'create','tender_search_rules',row['id'],{'rule_type':row['rule_type'],'group_name':row['group_name']})
+        return row
+
+
+@app.put('/api/tender-search-rules/{id}')
+def update_tender_search_rule(id:int,data:TenderSearchRuleInput,request:Request):
+    values=data.model_dump()
+    values['group_name']=values['group_name'].strip()
+    values['term']=values['term'].strip()
+    values['category']=values['category'].strip()
+    values['reason_code']=values['reason_code'].strip()
+    if not values['group_name'] or not values['term']:
+        raise HTTPException(422,'Укажите группу и поисковый термин.')
+    if values['rule_type']=='include' and values['weight']<1:
+        raise HTTPException(422,'Для поискового термина задайте вес от 1 до 100.')
+    if values['rule_type']=='exclude' and not values['reason_code']:
+        values['reason_code']='excluded_scope'
+    with db() as conn:
+        row=conn.execute("""UPDATE tender_search_rules SET rule_type=%(rule_type)s,group_name=%(group_name)s,
+            term=%(term)s,category=%(category)s,weight=%(weight)s,language=%(language)s,
+            reason_code=%(reason_code)s,enabled=%(enabled)s,updated_at=now() WHERE id=%(id)s RETURNING *""",
+            {**values,'id':id}).fetchone()
+        if not row: raise HTTPException(404,'Правило не найдено.')
+        conn.execute("UPDATE tender_ai_policy SET updated_at=now() WHERE id=1")
+        audit(conn,request.state.actor,'update','tender_search_rules',id,{'rule_type':row['rule_type'],'enabled':row['enabled']})
+        return row
+
+
+@app.delete('/api/tender-search-rules/{id}')
+def delete_tender_search_rule(id:int,request:Request):
+    with db() as conn:
+        row=conn.execute("DELETE FROM tender_search_rules WHERE id=%s RETURNING id,rule_type,group_name",(id,)).fetchone()
+        if not row: raise HTTPException(404,'Правило не найдено.')
+        conn.execute("UPDATE tender_ai_policy SET updated_at=now() WHERE id=1")
+        audit(conn,request.state.actor,'delete','tender_search_rules',id,{'rule_type':row['rule_type'],'group_name':row['group_name']})
+    return {'deleted':row['id']}
+
+
+class TenderAIPolicy(BaseModel):
+    enabled:bool=False
+    minimum_match_weight:int=Field(default=45,ge=1,le=100)
+    auto_scan_enabled:bool=False
+    daily_attempt_limit:int=Field(default=400,ge=1,le=500)
+    instruction:str=Field(min_length=20,max_length=10000)
+
+@app.get('/api/settings/tender-ai')
+def get_tender_ai_policy():
+    with db() as conn:
+        row=conn.execute("SELECT enabled,minimum_match_weight,instruction,updated_at,pause_until,last_error_code,last_error_details,auto_scan_enabled,daily_attempt_limit FROM tender_ai_policy WHERE id=1").fetchone()
+        usage=conn.execute("""SELECT coalesce((SELECT attempts FROM tender_ai_daily_usage
+            WHERE quota_day=(now() AT TIME ZONE 'America/Los_Angeles')::date),0) AS attempts,
+            (SELECT count(*) FROM tender_ai_jobs WHERE status='queued') AS queued""").fetchone()
+        row.update(daily_attempts=usage["attempts"],queued=usage["queued"])
+    return row
+
+@app.post('/api/settings/tender-ai/resume')
+def resume_tender_ai(request:Request):
+    with db() as conn:
+        conn.execute("UPDATE tender_ai_policy SET pause_until=NULL,last_error_code='',last_error_details='{}' WHERE id=1")
+        audit(conn,request.state.actor,"resume_ai_queue","tender_ai_policy",1,{})
+    return {"status":"resumed"}
+
+@app.put('/api/settings/tender-ai')
+def update_tender_ai_policy(data:TenderAIPolicy,request:Request):
+    if data.enabled:
+        try: configured=ai_settings.load()
+        except (ValueError,OSError): raise HTTPException(503,"Не удалось прочитать настройки Gemini.")
+        if not configured.get("key"):
+            raise HTTPException(409,"Сначала настройте API-ключ Gemini.")
+    instruction=data.instruction.strip()
+    if len(instruction)<20: raise HTTPException(422,"Введите подробные правила оценки.")
+    with db() as conn:
+        row=conn.execute("""UPDATE tender_ai_policy SET enabled=%s,minimum_match_weight=%s,
+            instruction=%s,updated_at=CASE WHEN minimum_match_weight IS DISTINCT FROM %s
+                OR instruction IS DISTINCT FROM %s THEN now() ELSE updated_at END,
+            updated_by=%s,auto_scan_enabled=%s,daily_attempt_limit=%s WHERE id=1
+            RETURNING enabled,minimum_match_weight,instruction,updated_at,auto_scan_enabled,daily_attempt_limit""",
+            (data.enabled,data.minimum_match_weight,instruction,data.minimum_match_weight,instruction,request.state.actor,
+             data.auto_scan_enabled,data.daily_attempt_limit)).fetchone()
+        audit(conn,request.state.actor,"update","tender_ai_policy",1,
+              {"enabled":data.enabled,"minimum_match_weight":data.minimum_match_weight,
+               "auto_scan_enabled":data.auto_scan_enabled,"daily_attempt_limit":data.daily_attempt_limit})
+        return row
+
+class TenderAIBatch(BaseModel):
+    model_config = {"extra":"forbid"}
+    scope:Literal['all','open','deadline']='all'
+    q:str=Field('',max_length=200)
+    include_disabled:bool=False
+    source_id:int|None=Field(None,gt=0)
+    priority:Literal['all','relevant','high','promising','review','no_match','rejected','liked']='relevant'
+    category:str=Field('',max_length=200)
+    sort:Literal['priority','newest','deadline']='priority'
+    limit:int=Field(500,ge=1,le=500)
+
+@app.post('/api/tenders/ai-evaluate-batch',status_code=202)
+def queue_tender_ai_batch(data:TenderAIBatch,request:Request):
+    from berja.tender_relevance import ranked_tenders
+    from berja.tender_ai import queue
+    with db() as conn:
+        # One ranking snapshot, shared filters, then durable queue writes in the
+        # same transaction. This explicit manual action includes excluded lots.
+        result=ranked_tenders(conn,offset=0,ai="unrated",read_only=False,ids_only=True,
+            page_size=data.limit,**data.model_dump(exclude={"limit"}))
+        policy=conn.execute("SELECT enabled FROM tender_ai_policy WHERE id=1 FOR SHARE").fetchone()
+        if not policy or not policy["enabled"]:
+            raise HTTPException(409,"Сначала включите AI-оценку в настройках.")
+        queued=0
+        for ident in result["ids"]:
+            row=conn.execute("""SELECT t.id FROM tenders t JOIN tender_sources s ON s.id=t.source_id
+                WHERE t.id=%s AND s.in_scope
+                AND EXISTS (SELECT 1 FROM tender_source_memberships m
+                    JOIN tender_sources v ON v.id=m.source_id
+                    WHERE m.tender_id=t.id AND v.in_scope AND (%s OR v.search_enabled)
+                    AND (%s::bigint IS NULL OR m.source_id=%s))
+                AND NOT EXISTS (SELECT 1 FROM tender_ai_evaluations e WHERE e.tender_id=t.id)
+                FOR UPDATE OF t""",(ident,data.include_disabled,data.source_id,data.source_id)).fetchone()
+            if row and queue(conn,ident):
+                queued+=1
+        audit(conn,request.state.actor,"queue_ai_batch","tender_ai_policy",1,
+              {"filters":data.model_dump(),"matched":result["total"],"selected":len(result["ids"]),"queued":queued})
+    return {"queued":queued,"matched":result["total"],"selected":len(result["ids"]),
+            "skipped":len(result["ids"])-queued,"limit":data.limit}
+
+@app.post('/api/tenders/{id}/ai-evaluate',status_code=202)
+def queue_tender_ai_evaluation(id:int,request:Request):
+    with db() as conn:
+        row=conn.execute("""SELECT t.id,p.enabled FROM tenders t JOIN tender_sources s ON s.id=t.source_id
+            CROSS JOIN tender_ai_policy p WHERE t.id=%s AND s.in_scope AND p.id=1 FOR UPDATE OF t""",(id,)).fetchone()
+        if not row: raise HTTPException(404,"Закупка не найдена.")
+        if not row["enabled"]: raise HTTPException(409,"Сначала включите AI-оценку в настройках.")
+        from berja.tender_eligibility import actionable
+        current=conn.execute("SELECT notice_status,deadline_on FROM tenders WHERE id=%s",(id,)).fetchone()
+        if not actionable(current):
+            raise HTTPException(409,"Лот закрыт, отменён или срок подачи уже истёк.")
+        from berja.tender_ai import queue
+        queue(conn,id)
+        audit(conn,request.state.actor,"queue_ai_review","tenders",id,{})
+    return {"tender_id":id,"status":"queued"}
 
 @app.get('/api/tender-sources')
 def tender_sources():
@@ -367,11 +554,12 @@ def tender_ranked(
     priority:Literal['all','relevant','high','promising','review','no_match','rejected','liked']='relevant',
     category:str=Query('',max_length=200),
     sort:Literal['priority','newest','deadline']='priority',
+    ai:Literal['all','relevant','irrelevant','review','unrated']='all',
 ):
     from berja.tender_relevance import ranked_tenders
     with db() as conn:
         return ranked_tenders(conn,offset=offset,scope=scope,q=q,include_disabled=include_disabled,
-            source_id=source_id,priority=priority,category=category,sort=sort)
+            source_id=source_id,priority=priority,category=category,sort=sort,ai=ai)
 
 class TenderFeedback(BaseModel):
     decision:Literal['suitable','unsuitable','clear']
@@ -670,3 +858,4 @@ def reprocess_site(id:int,request:Request):
             (prior["source_id"],prior["document_id"])).fetchone()
         audit(conn,request.state.actor,"reprocess","import_jobs",new["id"],{"prior_job":id})
         return new
+

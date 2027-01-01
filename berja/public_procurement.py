@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 import re
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
@@ -42,13 +42,41 @@ ORIGIN_CHANNELS = {
 MAX_DETAILS = 12
 MAX_CARDS = 300
 MAX_SECONDS = 240
-LOT = re.compile(r"/lot/([0-9]{1,25})")
+LOT = re.compile(r"/lot/([0-9]{1,25})(?:\.html)?")
+
+
+def tenderinfo_url(url):
+    """Use published static URLs; never follow an arbitrary redirect."""
+    u=urlsplit(url)
+    if u.scheme=="https" and u.netloc=="tenderinfo.uz" and not u.query and not u.fragment:
+        if re.fullmatch(r"/(?:manba|soha)/[a-z0-9-]+|/lot/[0-9]{1,25}",u.path):
+            return url+".html"
+    return url
+
+
+def tenderinfo_lot_link(href, listing_path):
+    """Resolve root-relative, parent-relative and absolute published lot links."""
+    if not isinstance(href,str) or not href or len(href)>2000:
+        return None
+    if any(ord(c)<33 for c in href) or "\\" in href:
+        return None
+    try:
+        u=urlsplit(urljoin(TI+listing_path,href))
+        if (u.scheme!="https" or u.netloc!="tenderinfo.uz" or u.query or u.fragment):
+            return None
+        match=LOT.fullmatch(u.path)
+        if match:
+            return match[1],tenderinfo_url(TI+u.path)
+    except ValueError:
+        pass
+    return None
 
 
 class PublicReader:
     """Fixed hosts/URLs, respect robots and delays; never fetch origin links."""
-    def __init__(self, root, read, check_active):
+    def __init__(self, root, read, check_active, report=None):
         self.read, self.check_active = read, check_active
+        self.report = report
         self.root = root
         check_active()
         raw = read(root+"/robots.txt", ("text/plain",))
@@ -68,18 +96,34 @@ class PublicReader:
         self.started=self.last=time.monotonic()
 
     def get(self,url,types,*,reader=None):
+        if self.root==TI:
+            url=tenderinfo_url(url)
         self.check_active()
         if not url.startswith(self.root+"/") or not self.robots.can_fetch(AGENT,url):
             raise problem("ROBOTS_BLOCKED","Получение страницы не разрешено robots.txt.")
-        if time.monotonic()-self.started+self.delay>MAX_SECONDS:
-            raise problem("TIME_LIMIT","Достигнут лимит времени сбора.")
-        time.sleep(max(0,self.last+self.delay-time.monotonic()))
-        self.check_active()
-        self.last=time.monotonic()
-        raw=(reader or self.read)(url,types)
-        if not raw:
-            raise problem("EMPTY_RESPONSE","Источник вернул пустой ответ.")
-        return raw
+        # At most one retry for an actual network timeout on TenderInfo.
+        # Never retry access denial, rate limiting, parsing errors or other hosts.
+        for attempt in range(2 if self.root==TI else 1):
+            if time.monotonic()-self.started+self.delay>MAX_SECONDS:
+                raise problem("TIME_LIMIT","Достигнут лимит времени сбора.")
+            time.sleep(max(0,self.last+self.delay-time.monotonic()))
+            self.check_active()
+            self.last=time.monotonic()
+            try:
+                raw=(reader or self.read)(url,types)
+            except DiagnosticProblem as exc:
+                if (attempt or self.root!=TI or exc.code!="TIMEOUT"
+                        or exc.http_status in (401,403,429,503)
+                        or time.monotonic()-self.started+self.delay+15>MAX_SECONDS):
+                    raise
+                if self.report is not None:
+                    self.report["timeout_retries"]=self.report.get("timeout_retries",0)+1
+                    event(self.report,problem("TIMEOUT_RETRY",
+                          "Тайм-аут TenderInfo: выполняется одна повторная попытка."),url,severity="warning")
+                continue
+            if not raw:
+                raise problem("EMPTY_RESPONSE","Источник вернул пустой ответ.")
+            return raw
 
 
 def safe_link(link,hosts):
@@ -104,6 +148,7 @@ def txt(node,limit=1000):
 
 
 def parse_tenderinfo_list(raw,path,report):
+    path=path.removesuffix(".html")
     expected=MANBA_ORIGINS.get(path)
     if path.startswith("/manba/") and expected is None:
         raise problem("TENDERINFO_PATH","Неизвестный раздел оператора TenderInfo.")
@@ -122,15 +167,15 @@ def parse_tenderinfo_list(raw,path,report):
     for c in cards:
         report["received"]+=1
         a=c.select_one("h3 a[href]")
-        m=LOT.fullmatch(a["href"]) if a else None
+        parsed=tenderinfo_lot_link(a["href"],path) if a else None
         title=txt(a)
         who=c.select(".who > span")
         label=txt(who[-1]) if who else ""
         key=LABELS.get(label)
-        if not m or not title or not key or expected and expected!=key:
-            invalid(report,"NO_ID" if not m else "NO_TITLE" if not title else "UNKNOWN_ORIGIN")
+        if not parsed or not title or not key or expected and expected!=key:
+            invalid(report,"NO_ID" if not parsed else "NO_TITLE" if not title else "UNKNOWN_ORIGIN")
             continue
-        rows.append(dict(external_id=m[1],title=title,url=TI+a["href"],buyer=txt(who[0],500) if len(who)>1 else "",
+        rows.append(dict(external_id=parsed[0],title=title,url=parsed[1],buyer=txt(who[0],500) if len(who)>1 else "",
                          origin_name=ORIGINS[key][0],notice_type="TenderInfo — "+ORIGINS[key][0],notice_status="",track=True))
     return total,len(cards),rows
 
@@ -173,8 +218,16 @@ def parse_tenderinfo_detail(raw,row):
             deadline_time=m[2] or ""
         except ValueError:
             pass
-    return dict(origin_url=link,origin_checked_at=datetime.now(timezone.utc),reference_no=row["external_id"],
-                deadline_on=deadline,deadline_local_time=deadline_time)
+    out=dict(origin_url=link,origin_checked_at=datetime.now(timezone.utc),
+             detail_checked_at=datetime.now(timezone.utc),reference_no=row["external_id"])
+    # A missing date must not erase a previously observed full deadline.
+    if deadline:
+        out.update(deadline_on=deadline,deadline_local_time=deadline_time)
+    from berja.procurement_lifecycle import terminal_status
+    status=terminal_status(data.get("Holati") or data.get("Status") or data.get("Статус"))
+    if status:
+        out["notice_status"]=status
+    return out
 
 
 def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambda row:0,previous=None,origin=None):
@@ -182,12 +235,12 @@ def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambd
         raise problem("UNKNOWN_ORIGIN_CHANNEL","Неизвестный канал TenderInfo.")
     lists=LISTS if origin is None else {
         path:label for path,label in LISTS.items()
-        if path.startswith("/soha/") or MANBA_ORIGINS.get(path)==origin
+        if path.startswith("/soha/") or MANBA_ORIGINS.get(path.removesuffix(".html"))==origin
     }
     if origin is not None:
         report["tenderinfo_origin"]=ORIGINS[origin][0]
         report["data_provider"]="TenderInfo"
-    r=PublicReader(TI,reader or fetch,check_active)
+    r=PublicReader(TI,reader or fetch,check_active,report=report)
     previous=previous or {}
     result={}
     conflicts=set()
@@ -244,6 +297,12 @@ def collect_tenderinfo(report,*,reader=None,check_active=lambda:None,score=lambd
                 report["details_fetched"]+=1
             except DiagnosticProblem as exc:
                 if exc.code=="SEARCH_DISABLED":raise
+                if exc.code=="BAD_SOURCE_URL":
+                    event(report,problem("ORIGIN_LINK_MISSING",
+                        "TenderInfo не предоставил проверяемую ссылку на первоисточник для этой карточки.",
+                        "Карточка остаётся в результатах как запись агрегатора; проверьте её на TenderInfo."),
+                        row["url"],severity="warning")
+                    continue
                 event(report,exc,row["url"])
                 if exc.http_status in (401,403,429,503) or exc.code in {"TIME_LIMIT","ROBOTS_BLOCKED","ROBOTS_FORMAT"}:
                     break

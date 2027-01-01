@@ -112,7 +112,7 @@ def parse_detail(raw,row):
         bold=li.find("b",recursive=False)
         if bold is not None:
             key=txt(bold).rstrip(":")
-            if key in {"Начальная цена","Заказчик","Регион","Приём заявок до","Опубликован"}:
+            if key in {"Начальная цена","Заказчик","Регион","Приём заявок до","Опубликован","Статус"}:
                 bold.extract()
                 facts[key]=txt(li,500)
     if facts.get("Регион")!=row["buyer_region"]:
@@ -122,6 +122,9 @@ def parse_detail(raw,row):
     if not deadline and not published:
         raise problem("TANLO_DETAIL","Не найдены полные даты карточки Tanlo.")
     out={"detail_checked_at":datetime.now(timezone.utc)}
+    from berja.procurement_lifecycle import terminal_status
+    status=terminal_status(facts.get("Статус"))
+    if status:out["notice_status"]=status
     if deadline:out["deadline_on"]=deadline
     if published:out["published_on"]=published
     # Do not store Tanlo's analysis, proprietary summaries, contacts, files
