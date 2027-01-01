@@ -3,7 +3,7 @@ import os
 import pytest
 
 from berja.search_dictionary import Matcher
-from berja.tender_relevance import classify
+from berja.tender_relevance import classify, GENERIC_CATEGORY
 
 TERMS=[
     {"kind":"identifier","term":"A-775533","weight":100,"category":"Запасные части и комплектующие","brand":"Synthetic"},
@@ -119,11 +119,12 @@ def test_full_population_rank_filter_and_feedback(monkeypatch):
             conn.execute("DELETE FROM categories WHERE id=%s",(cat,))
 
 def test_multilingual_variants_and_separated_code():
-    from berja.search_dictionary import GROUPS,BROAD_GROUPS
-    terms=[{"kind":"category","term":v,"weight":55,"category":k}
-           for k,vs in GROUPS.items() for v in vs]
-    terms += [{"kind":"category_generic","term":v,"weight":45,"category":k}
-              for k,vs in BROAD_GROUPS.items() for v in vs]
+    # Vocabulary is editable DB data now, not the removed module constants.
+    # Supply a small multilingual vocabulary to test matching independently.
+    terms=[{"kind":"category","term":v,"weight":55,"category":"Synthetic equipment"}
+           for v in ("карьерных самосвалов","винтовых компрессоров","DTH burgʻilash qurilmasi")]
+    terms += [{"kind":"category_generic","term":v,"weight":45,"category":GENERIC_CATEGORY}
+              for v in ("эҳтиёт қисмлари","compressor")]
     terms += [{"kind":"knowledge_model","term":"SAC2200","weight":80,"brand":"Synthetic"}]
     m=Matcher(terms)
     assert classify(m.match("Поставка карьерных самосвалов"))["priority"]=="promising"
@@ -133,3 +134,4 @@ def test_multilingual_variants_and_separated_code():
     assert classify(m.match("SAC 2200"))["score"]==80
     assert classify(m.match("SAC 22001"))["score"]==0
     assert classify(m.match("refrigerator compressor"))["priority"]=="review"
+

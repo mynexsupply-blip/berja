@@ -160,7 +160,7 @@ async function aiSettings(token){
  const saveTender=el("button","Сохранить правила оценки","primary");saveTender.type="submit";
  const tenderStatus=el("p",tenderPolicy.enabled?"Автооценка включена для новых и изменившихся лотов с достаточным словарным совпадением.":"Автооценка выключена.","muted");
  tenderForm.onsubmit=async e=>{e.preventDefault();saveTender.disabled=true;try{await api("settings/tender-ai",{method:"PUT",body:{enabled:tenderEnabled.checked,minimum_match_weight:Number(minimum.value),instruction:instruction.value}});notify("Правила оценки сохранены");render()}catch(err){notify(err.message)}finally{saveTender.disabled=false}};
- add(tenderForm,add(el("label",null,"ai-toggle"),tenderEnabled,el("span","Включить Gemini как второй этап оценки тендеров")),add(el("label"),el("span","Минимальный вес словарного совпадения"),minimum),add(el("label"),el("span","Техническое задание и правила оценки"),instruction),el("p","Gemini оценивает только словарных кандидатов. Неизменившиеся лоты не пересылаются повторно; исходные закупки не удаляются. Ответы показываются отдельно от вашей ручной оценки.","muted"),saveTender,tenderStatus);
+ add(tenderForm,add(el("label",null,"ai-toggle"),tenderEnabled,el("span","Включить Gemini как второй этап оценки тендеров")),add(el("label"),el("span","Минимальный вес словарного совпадения"),minimum),add(el("label"),el("span","Техническое задание и правила оценки"),instruction),el("p","Автоматически Gemini оценивает словарных кандидатов без исключений. Ручная массовая оценка доступна в тендерах по выбранным фильтрам. Неизменившиеся лоты не пересылаются повторно; исходные закупки не удаляются. Ответы показываются отдельно от вашей ручной оценки.","muted"),saveTender,tenderStatus);
  add(tenderCard,el("h2","AI-оценка закупок"),tenderForm);workspace.append(tenderCard);
 }
 
@@ -575,6 +575,21 @@ async function tenderView(token){
    add(el("div",null,"row tender-filter"),search,button("Найти",apply,"primary")),
    add(el("div",null,"rank-selects"),priorities,scope,source,category,sorting,aiFilter));
  const archiveLabel=add(el("label",null,"source-archive"),showDisabled,el("span","Показать сохранённые закупки выключенных площадок"));
+ const batchAI=button("Оценить неоценённые по фильтру",async()=>{
+   batchAI.disabled=true;
+   try{
+     const result=await api("tenders/ai-evaluate-batch",{method:"POST",body:{
+       scope:tenderScope,q:query,include_disabled:tenderIncludeDisabled,
+       source_id:tenderSource?Number(tenderSource):null,priority:tenderPriority,
+       category:tenderCategory,sort:tenderSort,limit:500}});
+     notify(`В очередь Gemini: ${result.queued}. Найдено неоценённых: ${result.matched}. Пропущено: ${result.skipped}.`);
+     await render();
+   }catch(e){notify(e.message)}finally{batchAI.disabled=false}
+ });
+ batchAI.disabled=!rows.length||!["all","unrated"].includes(tenderAiFilter)||!rows.some(t=>t.ai_enabled);
+ const batchPanel=add(el("div",null,"row tender-filter"),batchAI,
+   el("small","До 500 ещё не оценённых закупок по выбранным фильтрам со всех страниц. Включая исключённые словарём. Использует API Gemini; обработка идёт в фоне.","muted"));
+
  const formattedDeadline=t=>t.deadline_on?add(el("div"),el("strong",t.deadline_on),t.deadline_local_time?el("small",t.deadline_local_time+" (время источника)","muted"):null):"Не указан";
  const title=t=>{
    const node=add(el("div",null,"tender-title"),resultLink(t.url,t.title)||el("span",t.title),el("small",[t.external_id,t.reference_no,t.notice_type,t.ingest_method==="file"?"Из файла":""].filter(Boolean).join(" · "),"muted"),t.last_seen_at?el("small","Получено: "+new Date(t.last_seen_at).toLocaleString("ru-RU"),"muted"):null);
@@ -644,7 +659,7 @@ async function tenderView(token){
    if(t.feedback_note)box.append(el("small",t.feedback_note,"muted"));
    return box
  };
- const lots=add(el("section",null,"surface result-section ranked-lots"),el("h2","Закупки"),header,archiveLabel,
+ const lots=add(el("section",null,"surface result-section ranked-lots"),el("h2","Закупки"),header,archiveLabel,batchPanel,
     el("p",`Найдено: ${data.total} · Проверено по текущему справочнику: ${data.scanned}. Вес совпадения — не вероятность. Статус и срок сверяйте в первоисточнике.`,"muted"),
     rows.length?table(["Тендер","Площадка / заказчик","Срок / статус","Приоритет","Совпадения","Gemini","Моя оценка"],rows.map(t=>[
       title(t),add(el("div"),el("strong",t.source),el("small",t.buyer||"—","muted")),
@@ -657,3 +672,4 @@ async function tenderView(token){
  if(offset+100>data.max_offset&&offset+rows.length<data.total)lots.append(el("p","Уточните фильтр для просмотра следующих записей.","muted"));
  workspace.append(lots,fileImport);
 }
+

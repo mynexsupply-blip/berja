@@ -322,6 +322,46 @@ def update_tender_ai_policy(data:TenderAIPolicy,request:Request):
               {"enabled":data.enabled,"minimum_match_weight":data.minimum_match_weight})
         return row
 
+class TenderAIBatch(BaseModel):
+    model_config = {"extra":"forbid"}
+    scope:Literal['all','open','deadline']='all'
+    q:str=Field('',max_length=200)
+    include_disabled:bool=False
+    source_id:int|None=Field(None,gt=0)
+    priority:Literal['all','relevant','high','promising','review','no_match','rejected','liked']='relevant'
+    category:str=Field('',max_length=200)
+    sort:Literal['priority','newest','deadline']='priority'
+    limit:int=Field(500,ge=1,le=500)
+
+@app.post('/api/tenders/ai-evaluate-batch',status_code=202)
+def queue_tender_ai_batch(data:TenderAIBatch,request:Request):
+    from berja.tender_relevance import ranked_tenders
+    from berja.tender_ai import queue
+    with db() as conn:
+        # One ranking snapshot, shared filters, then durable queue writes in the
+        # same transaction. This explicit manual action includes excluded lots.
+        result=ranked_tenders(conn,offset=0,ai="unrated",read_only=False,ids_only=True,
+            page_size=data.limit,**data.model_dump(exclude={"limit"}))
+        policy=conn.execute("SELECT enabled FROM tender_ai_policy WHERE id=1 FOR SHARE").fetchone()
+        if not policy or not policy["enabled"]:
+            raise HTTPException(409,"Сначала включите AI-оценку в настройках.")
+        queued=0
+        for ident in result["ids"]:
+            row=conn.execute("""SELECT t.id FROM tenders t JOIN tender_sources s ON s.id=t.source_id
+                WHERE t.id=%s AND s.in_scope
+                AND EXISTS (SELECT 1 FROM tender_source_memberships m
+                    JOIN tender_sources v ON v.id=m.source_id
+                    WHERE m.tender_id=t.id AND v.in_scope AND (%s OR v.search_enabled)
+                    AND (%s::bigint IS NULL OR m.source_id=%s))
+                AND NOT EXISTS (SELECT 1 FROM tender_ai_evaluations e WHERE e.tender_id=t.id)
+                FOR UPDATE OF t""",(ident,data.include_disabled,data.source_id,data.source_id)).fetchone()
+            if row and queue(conn,ident):
+                queued+=1
+        audit(conn,request.state.actor,"queue_ai_batch","tender_ai_policy",1,
+              {"filters":data.model_dump(),"matched":result["total"],"selected":len(result["ids"]),"queued":queued})
+    return {"queued":queued,"matched":result["total"],"selected":len(result["ids"]),
+            "skipped":len(result["ids"])-queued,"limit":data.limit}
+
 @app.post('/api/tenders/{id}/ai-evaluate',status_code=202)
 def queue_tender_ai_evaluation(id:int,request:Request):
     with db() as conn:
@@ -803,3 +843,4 @@ def reprocess_site(id:int,request:Request):
             (prior["source_id"],prior["document_id"])).fetchone()
         audit(conn,request.state.actor,"reprocess","import_jobs",new["id"],{"prior_job":id})
         return new
+

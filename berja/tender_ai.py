@@ -10,11 +10,12 @@ def queue(conn,tender_id):
     tender=conn.execute("SELECT notice_status,deadline_on FROM tenders WHERE id=%s",(tender_id,)).fetchone()
     if not tender or not actionable(tender):
         return False
-    conn.execute("""INSERT INTO tender_ai_jobs(tender_id,status,attempts,error_code,enqueued_at,finished_at)
+    result=conn.execute("""INSERT INTO tender_ai_jobs(tender_id,status,attempts,error_code,enqueued_at,finished_at)
         VALUES(%s,'queued',0,'',now(),NULL)
         ON CONFLICT(tender_id) DO UPDATE SET status='queued',attempts=0,error_code='',
         enqueued_at=now(),started_at=NULL,finished_at=NULL
         WHERE tender_ai_jobs.status NOT IN ('queued','processing')""",(tender_id,))
+    return result.rowcount>0
 
 def process_one():
     with db() as conn:
@@ -80,3 +81,4 @@ def process_one():
         with db() as conn:
             conn.execute("UPDATE tender_ai_jobs SET status='failed',error_code='AI_REVIEW_ERROR',started_at=NULL,finished_at=now() WHERE tender_id=%s",(tender_id,))
     return True
+

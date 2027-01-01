@@ -107,9 +107,9 @@ def classify(hits, decision=None, text="", search_rules=()):
 
 
 def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
-                   priority, category, sort, ai="all"):
+                   priority, category, sort, ai="all", page_size=100, read_only=True, ids_only=False):
     # All statements share one consistent read snapshot (dictionary + lots).
-    conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" + (" READ ONLY" if read_only else " READ WRITE"))
     terms = vocabulary(conn)
     matcher = Matcher(terms)
     search_rules = load_search_rules(conn)
@@ -125,7 +125,7 @@ def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
     def ranked_rows():
         nonlocal manually_suitable, scanned, total
         # Server cursor streams the matching population, not a chronological
-        # 100-row page. Only the best requested offset+100 results stay in RAM.
+        # 100-row page. Only the bounded requested selection stays in RAM.
         with conn.cursor(name="ranked_tender_candidates") as cur:
             cur.itersize = 500
             cur.execute("""SELECT t.id,t.title,t.description,t.deadline_on,t.published_on,t.updated_at,
@@ -181,7 +181,9 @@ def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
                 yield key, row["id"], {**match,"feedback":row["decision"],
                     "feedback_note":row["note"] or "","feedback_at":row["feedback_at"]}
 
-    selected=nsmallest(offset+100,ranked_rows(),key=lambda item:item[0])[offset:]
+    selected=nsmallest(offset+page_size,ranked_rows(),key=lambda item:item[0])[offset:]
+    if ids_only:
+        return {"ids":[item[1] for item in selected],"total":total}
     ids=[item[1] for item in selected]
     rows={}
     if ids:
@@ -197,3 +199,4 @@ def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
     return {"rows":[{**rows[i],**result} for _,i,result in selected],
             "total": total,"scanned":scanned,"counts":counts,"liked":manually_suitable,
             "categories":categories,"max_offset":MAX_OFFSET}
+
