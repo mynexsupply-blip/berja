@@ -161,6 +161,14 @@ async function aiSettings(token){
  const tenderStatus=el("p",tenderPolicy.enabled?"Автооценка включена для новых и изменившихся лотов с достаточным словарным совпадением.":"Автооценка выключена.","muted");
  tenderForm.onsubmit=async e=>{e.preventDefault();saveTender.disabled=true;try{await api("settings/tender-ai",{method:"PUT",body:{enabled:tenderEnabled.checked,minimum_match_weight:Number(minimum.value),instruction:instruction.value}});notify("Правила оценки сохранены");render()}catch(err){notify(err.message)}finally{saveTender.disabled=false}};
  add(tenderForm,add(el("label",null,"ai-toggle"),tenderEnabled,el("span","Включить Gemini как второй этап оценки тендеров")),add(el("label"),el("span","Минимальный вес словарного совпадения"),minimum),add(el("label"),el("span","Техническое задание и правила оценки"),instruction),el("p","Автоматически Gemini оценивает словарных кандидатов без исключений. Ручная массовая оценка доступна в тендерах по выбранным фильтрам. Неизменившиеся лоты не пересылаются повторно; исходные закупки не удаляются. Ответы показываются отдельно от вашей ручной оценки.","muted"),saveTender,tenderStatus);
+ if(tenderPolicy.last_error_code){
+   const pause=el("p",`Очередь Gemini: ${tenderPolicy.last_error_code}. Пауза до ${tenderPolicy.pause_until?new Date(tenderPolicy.pause_until).toLocaleString("ru-RU"):"повторного запуска"}. Проверьте квоты проекта в Google AI Studio.`,"notice");
+   const resume=button("Возобновить после проверки квоты",async()=>{resume.disabled=true;try{await api("settings/tender-ai/resume",{method:"POST",body:{}});notify("Пауза снята; следующий запрос проверит доступность Gemini");render()}catch(e){notify(e.message)}finally{resume.disabled=false}});
+   const quota=tenderPolicy.last_error_details||{};
+   if(quota.quotaId||quota.quotaMetric||quota.quotaValue!==undefined)pause.append(el("small",`Квота: ${quota.quotaId||quota.quotaMetric||"не указана"} · Лимит: ${quota.quotaValue??"не указан"}`,"muted"));
+   tenderForm.append(pause,resume);
+ }
+ tenderForm.append(el("p","Очередь оценок отправляет не чаще одного задания каждые 15 секунд. При квоте делает паузу; до трёх попыток на задание. Суточная или нулевая квота требует проверки Google AI Studio.","muted"));
  add(tenderCard,el("h2","AI-оценка закупок"),tenderForm);workspace.append(tenderCard);
 }
 
@@ -502,8 +510,8 @@ async function tenderView(token){
  const params=new URLSearchParams({offset:String(offset),scope:tenderScope,include_disabled:String(tenderIncludeDisabled),
    q:query,priority:tenderPriority,category:tenderCategory,sort:tenderSort,ai:tenderAiFilter});
  if(tenderSource)params.set("source_id",tenderSource);
- const [sources,data]=await Promise.all([
-   api("tender-sources"),api("tenders/ranked?"+params)
+ const [sources,data,aiState]=await Promise.all([
+   api("tender-sources"),api("tenders/ranked?"+params),api("settings/tender-ai")
  ]);if(token!==generation)return;
  const rows=data.rows,counts=data.counts;
  const usable=s=>Boolean(s.adapter)&&["ready","limited"].includes(s.integration_state);
@@ -590,6 +598,7 @@ async function tenderView(token){
  const batchPanel=add(el("div",null,"row tender-filter"),batchAI,
    el("small","До 500 ещё не оценённых закупок по выбранным фильтрам со всех страниц. Включая исключённые словарём. Использует API Gemini; обработка идёт в фоне.","muted"));
 
+ if(aiState.last_error_code&&aiState.pause_until&&new Date(aiState.pause_until)>new Date())batchPanel.append(el("small",`Gemini: пауза по квоте до ${new Date(aiState.pause_until).toLocaleString("ru-RU")}. Задания сохранены; проверьте квоты в Google AI Studio.`,"notice"));
  const formattedDeadline=t=>t.deadline_on?add(el("div"),el("strong",t.deadline_on),t.deadline_local_time?el("small",t.deadline_local_time+" (время источника)","muted"):null):"Не указан";
  const title=t=>{
    const node=add(el("div",null,"tender-title"),resultLink(t.url,t.title)||el("span",t.title),el("small",[t.external_id,t.reference_no,t.notice_type,t.ingest_method==="file"?"Из файла":""].filter(Boolean).join(" · "),"muted"),t.last_seen_at?el("small","Получено: "+new Date(t.last_seen_at).toLocaleString("ru-RU"),"muted"):null);
@@ -637,7 +646,7 @@ async function tenderView(token){
      box.append(el("small",t.ai_rationale||"","muted"));
      for(const quote of (t.ai_evidence||[]))box.append(el("small","«"+quote+"»","break"));
    }else if(t.ai_status==="failed")box.append(tag("Ошибка Gemini: "+(t.ai_error_code||"AI_ERROR"),"bad"));
-   else if(t.ai_status==="queued"||t.ai_status==="processing")box.append(tag(t.ai_status==="queued"?"Gemini: в очереди":"Gemini: оценивает","warn"));
+   else if(t.ai_status==="queued"||t.ai_status==="processing")box.append(tag(t.ai_status==="queued"?(t.ai_error_code==="RESOURCE_EXHAUSTED"?"Gemini: ожидает квоту":"Gemini: в очереди"):"Gemini: оценивает","warn"));
    else box.append(tag("Gemini: ещё не оценивал",""));
    const run=button(t.ai_enabled?(t.ai_decision?"Оценить снова":"Оценить Gemini"):"Включить Gemini в настройках",async()=>{if(!t.ai_enabled){location.hash="ai";return}run.disabled=true;try{await api("tenders/"+t.id+"/ai-evaluate",{method:"POST",body:{}});notify("Лот добавлен в очередь Gemini");setTimeout(render,800)}catch(e){notify(e.message)}finally{run.disabled=false}});
    box.append(run);

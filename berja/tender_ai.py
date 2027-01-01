@@ -19,20 +19,26 @@ def queue(conn,tender_id):
 
 def process_one():
     with db() as conn:
+        # Serialize claims through the policy row. Pause survives restarts and
+        # cannot be bypassed by requeueing failed jobs or by another worker.
+        settings=conn.execute("""SELECT enabled,instruction FROM tender_ai_policy
+            WHERE id=1 AND enabled AND (pause_until IS NULL OR pause_until<=now())
+            FOR UPDATE SKIP LOCKED""").fetchone()
+        if not settings:return False
         job=conn.execute("""SELECT tender_id FROM tender_ai_jobs WHERE status='queued'
             OR (status='processing' AND started_at<now()-interval '5 minutes')
             ORDER BY enqueued_at,tender_id LIMIT 1 FOR UPDATE SKIP LOCKED""").fetchone()
         if not job:return False
         tender_id=job["tender_id"]
-        settings=conn.execute("SELECT enabled,instruction FROM tender_ai_policy WHERE id=1").fetchone()
-        if not settings or not settings["enabled"]:
-            return False
         tender=conn.execute("SELECT id,title,description,buyer,buyer_region,notice_status,deadline_on FROM tenders WHERE id=%s",(tender_id,)).fetchone()
         if not tender or not actionable(tender):
             conn.execute("DELETE FROM tender_ai_jobs WHERE tender_id=%s",(tender_id,))
             return True
         conn.execute("""UPDATE tender_ai_jobs SET status='processing',attempts=attempts+1,error_code='',started_at=now()
             WHERE tender_id=%s""",(tender_id,))
+        from berja.tender_ai_limits import REQUEST_INTERVAL
+        conn.execute("""UPDATE tender_ai_policy SET pause_until=now()+make_interval(secs => %s),
+            last_error_code='',last_error_details='{}' WHERE id=1""",(REQUEST_INTERVAL,))
         instruction=settings["instruction"]
         from berja.search_dictionary import norm
         from berja.tender_relevance import load_search_rules
@@ -75,8 +81,12 @@ def process_one():
             conn.execute("UPDATE tender_ai_jobs SET status='complete',error_code='',started_at=NULL,finished_at=now() WHERE tender_id=%s",(tender_id,))
     except GeminiProblem as exc:
         with db() as conn:
-            conn.execute("UPDATE tender_ai_jobs SET status='failed',error_code=%s,started_at=NULL,finished_at=now() WHERE tender_id=%s",
-                         (exc.code[:80],tender_id))
+            if exc.code=="RESOURCE_EXHAUSTED":
+                from berja.tender_ai_limits import defer_quota
+                defer_quota(conn,tender_id,exc)
+            else:
+                conn.execute("UPDATE tender_ai_jobs SET status='failed',error_code=%s,started_at=NULL,finished_at=now() WHERE tender_id=%s",
+                             (exc.code[:80],tender_id))
     except Exception:
         with db() as conn:
             conn.execute("UPDATE tender_ai_jobs SET status='failed',error_code='AI_REVIEW_ERROR',started_at=NULL,finished_at=now() WHERE tender_id=%s",(tender_id,))

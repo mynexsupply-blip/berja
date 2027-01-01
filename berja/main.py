@@ -299,8 +299,15 @@ class TenderAIPolicy(BaseModel):
 @app.get('/api/settings/tender-ai')
 def get_tender_ai_policy():
     with db() as conn:
-        row=conn.execute("SELECT enabled,minimum_match_weight,instruction,updated_at FROM tender_ai_policy WHERE id=1").fetchone()
+        row=conn.execute("SELECT enabled,minimum_match_weight,instruction,updated_at,pause_until,last_error_code,last_error_details FROM tender_ai_policy WHERE id=1").fetchone()
     return row
+
+@app.post('/api/settings/tender-ai/resume')
+def resume_tender_ai(request:Request):
+    with db() as conn:
+        conn.execute("UPDATE tender_ai_policy SET pause_until=NULL,last_error_code='',last_error_details='{}' WHERE id=1")
+        audit(conn,request.state.actor,"resume_ai_queue","tender_ai_policy",1,{})
+    return {"status":"resumed"}
 
 @app.put('/api/settings/tender-ai')
 def update_tender_ai_policy(data:TenderAIPolicy,request:Request):
