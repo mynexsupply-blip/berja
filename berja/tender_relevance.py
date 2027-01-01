@@ -5,6 +5,8 @@ Feedback affects only the selected procedure, never discards stored lots or
 globally modifies a supplier's catalogue.
 """
 from heapq import nsmallest
+import hashlib
+import json
 from berja.search_dictionary import Matcher, norm, vocabulary
 
 PRIORITIES = ("high", "promising", "review", "no_match", "rejected")
@@ -68,7 +70,7 @@ def exclusion_reason(text, rules=()):
         return matching[0]["reason_code"] or "excluded_scope"
     return ""
 
-def classify(hits, decision=None, text="", search_rules=()):
+def classify(hits, decision=None, text="", search_rules=(), ai_decision=None):
     score = max((h["weight"] for h in hits), default=0)
     categories = sorted({h["category"] for h in hits if h.get("category")})
     specific = any(h["weight"] >= 55 and (
@@ -81,6 +83,8 @@ def classify(hits, decision=None, text="", search_rules=()):
         priority, reason = "rejected", "manual_reject"
     elif decision == "suitable":
         priority, reason = "high", "manual_suitable"
+    elif ai_decision == "relevant" and (excluded or score < 65 and not specific):
+        priority, reason = "promising", "ai_relevant"
     elif excluded:
         priority, reason = "no_match", excluded
     elif score >= 80:
@@ -106,6 +110,14 @@ def classify(hits, decision=None, text="", search_rules=()):
             "hits":evidence, "categories":categories}
 
 
+def current_ai_decision(row):
+    if row.get("ai_decision") != "relevant":
+        return None
+    payload={key:row.get(key,"") for key in ("title","description","buyer","buyer_region")}
+    digest=hashlib.sha256(json.dumps(payload,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+    return "relevant" if digest==row.get("ai_input_hash") else None
+
+
 def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
                    priority, category, sort, ai="all", page_size=100, read_only=True, ids_only=False):
     # All statements share one consistent read snapshot (dictionary + lots).
@@ -129,10 +141,15 @@ def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
         with conn.cursor(name="ranked_tender_candidates") as cur:
             cur.itersize = 500
             cur.execute("""SELECT t.id,t.title,t.description,t.deadline_on,t.published_on,t.updated_at,
-                f.decision,f.note,f.updated_at AS feedback_at
+                f.decision,f.note,f.updated_at AS feedback_at,
+                t.buyer,t.buyer_region,ae.input_hash AS ai_input_hash,
+                CASE WHEN ae.evaluated_at>=p.updated_at
+                    THEN ae.decision ELSE NULL END AS ai_decision
                 FROM tenders t JOIN tender_sources s ON s.id=t.source_id
+                CROSS JOIN tender_ai_policy p
                 LEFT JOIN tender_feedback f ON f.tender_id=t.id
-                WHERE s.in_scope
+                LEFT JOIN tender_ai_evaluations ae ON ae.tender_id=t.id
+                WHERE p.id=1 AND s.in_scope
                 AND lower(coalesce(t.notice_status,'')) IN ('','published','revised')
                 AND (t.deadline_on IS NULL OR t.deadline_on >= (now() AT TIME ZONE 'Asia/Tashkent')::date)
                 AND EXISTS (
@@ -155,7 +172,7 @@ def ranked_tenders(conn, *, offset, scope, q, include_disabled, source_id,
             for sequence, row in enumerate(cur):
                 scanned += 1
                 text = row["title"]+" "+row["description"]
-                match = classify(matcher.match(text),row["decision"],text,search_rules)
+                match = classify(matcher.match(text),row["decision"],text,search_rules,ai_decision=current_ai_decision(row))
                 if category and category not in match["categories"]:
                     continue
                 tier=match["priority"]

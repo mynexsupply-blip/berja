@@ -13,7 +13,7 @@ def queue(conn,tender_id):
     result=conn.execute("""INSERT INTO tender_ai_jobs(tender_id,status,attempts,error_code,enqueued_at,finished_at)
         VALUES(%s,'queued',0,'',now(),NULL)
         ON CONFLICT(tender_id) DO UPDATE SET status='queued',attempts=0,error_code='',
-        enqueued_at=now(),started_at=NULL,finished_at=NULL
+        enqueued_at=now(),started_at=NULL,finished_at=NULL,priority=0
         WHERE tender_ai_jobs.status NOT IN ('queued','processing')""",(tender_id,))
     return result.rowcount>0
 
@@ -21,19 +21,30 @@ def process_one():
     with db() as conn:
         # Serialize claims through the policy row. Pause survives restarts and
         # cannot be bypassed by requeueing failed jobs or by another worker.
-        settings=conn.execute("""SELECT enabled,instruction FROM tender_ai_policy
+        settings=conn.execute("""SELECT enabled,instruction,auto_scan_enabled,daily_attempt_limit FROM tender_ai_policy
             WHERE id=1 AND enabled AND (pause_until IS NULL OR pause_until<=now())
             FOR UPDATE SKIP LOCKED""").fetchone()
         if not settings:return False
-        job=conn.execute("""SELECT tender_id FROM tender_ai_jobs WHERE status='queued'
+        from berja.tender_ai_background import fill, reserve
+        if settings.get("auto_scan_enabled"):
+            fill(conn)
+        job=conn.execute("""SELECT tender_id,priority FROM tender_ai_jobs WHERE status='queued'
             OR (status='processing' AND started_at<now()-interval '5 minutes')
-            ORDER BY enqueued_at,tender_id LIMIT 1 FOR UPDATE SKIP LOCKED""").fetchone()
+            ORDER BY priority,enqueued_at,tender_id LIMIT 1 FOR UPDATE SKIP LOCKED""").fetchone()
         if not job:return False
         tender_id=job["tender_id"]
         tender=conn.execute("SELECT id,title,description,buyer,buyer_region,notice_status,deadline_on FROM tenders WHERE id=%s",(tender_id,)).fetchone()
         if not tender or not actionable(tender):
             conn.execute("DELETE FROM tender_ai_jobs WHERE tender_id=%s",(tender_id,))
             return True
+        if job.get("priority")==1:
+            visible=conn.execute("""SELECT 1 FROM tender_source_memberships m JOIN tender_sources s ON s.id=m.source_id
+                WHERE m.tender_id=%s AND s.in_scope AND s.search_enabled LIMIT 1""",(tender_id,)).fetchone()
+            if not visible:
+                conn.execute("DELETE FROM tender_ai_jobs WHERE tender_id=%s",(tender_id,))
+                return True
+        if not reserve(conn,settings.get("daily_attempt_limit",400)):
+            return False
         conn.execute("""UPDATE tender_ai_jobs SET status='processing',attempts=attempts+1,error_code='',started_at=now()
             WHERE tender_id=%s""",(tender_id,))
         from berja.tender_ai_limits import REQUEST_INTERVAL

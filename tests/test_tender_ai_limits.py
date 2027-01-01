@@ -48,6 +48,7 @@ def test_quota_failure_pauses_the_whole_queue_and_preserves_other_jobs(monkeypat
         result=Mock();value=None
         if "SELECT enabled,instruction" in sql:value={"enabled":True,"instruction":"Synthetic policy"}
         elif "SELECT tender_id" in sql:value={"tender_id":17}
+        elif "SELECT attempts FROM tender_ai_daily_usage" in sql:value={"attempts":0}
         elif "SELECT id,title" in sql:value={"id":17,"title":"Synthetic pump","description":"Model TEST",
             "buyer":"","buyer_region":"","notice_status":"","deadline_on":None}
         result.fetchone.return_value=value
@@ -61,7 +62,7 @@ def test_quota_failure_pauses_the_whole_queue_and_preserves_other_jobs(monkeypat
     exc=GeminiProblem("quota",code="RESOURCE_EXHAUSTED",retry_after=125,details={"quotaValue":"10"})
     generate=Mock(side_effect=exc);monkeypatch.setattr(tender_ai,"evaluate_tender",generate)
     assert tender_ai.process_one() is True and generate.call_count==1
-    updates=[c.args for c in conn.execute.call_args_list if c.args[0].startswith("UPDATE")]
+    updates=[(c.args[0],c.args[1] if len(c.args)>1 else None) for c in conn.execute.call_args_list if c.args[0].startswith("UPDATE")]
     pause=next((s,p) for s,p in updates if "GREATEST" in s)
     assert pause[1][0]==125
     job=updates[-1]

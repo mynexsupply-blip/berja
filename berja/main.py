@@ -294,12 +294,18 @@ def delete_tender_search_rule(id:int,request:Request):
 class TenderAIPolicy(BaseModel):
     enabled:bool=False
     minimum_match_weight:int=Field(default=45,ge=1,le=100)
+    auto_scan_enabled:bool=False
+    daily_attempt_limit:int=Field(default=400,ge=1,le=500)
     instruction:str=Field(min_length=20,max_length=10000)
 
 @app.get('/api/settings/tender-ai')
 def get_tender_ai_policy():
     with db() as conn:
-        row=conn.execute("SELECT enabled,minimum_match_weight,instruction,updated_at,pause_until,last_error_code,last_error_details FROM tender_ai_policy WHERE id=1").fetchone()
+        row=conn.execute("SELECT enabled,minimum_match_weight,instruction,updated_at,pause_until,last_error_code,last_error_details,auto_scan_enabled,daily_attempt_limit FROM tender_ai_policy WHERE id=1").fetchone()
+        usage=conn.execute("""SELECT coalesce((SELECT attempts FROM tender_ai_daily_usage
+            WHERE quota_day=(now() AT TIME ZONE 'America/Los_Angeles')::date),0) AS attempts,
+            (SELECT count(*) FROM tender_ai_jobs WHERE status='queued') AS queued""").fetchone()
+        row.update(daily_attempts=usage["attempts"],queued=usage["queued"])
     return row
 
 @app.post('/api/settings/tender-ai/resume')
@@ -322,11 +328,13 @@ def update_tender_ai_policy(data:TenderAIPolicy,request:Request):
         row=conn.execute("""UPDATE tender_ai_policy SET enabled=%s,minimum_match_weight=%s,
             instruction=%s,updated_at=CASE WHEN minimum_match_weight IS DISTINCT FROM %s
                 OR instruction IS DISTINCT FROM %s THEN now() ELSE updated_at END,
-            updated_by=%s WHERE id=1
-            RETURNING enabled,minimum_match_weight,instruction,updated_at""",
-            (data.enabled,data.minimum_match_weight,instruction,data.minimum_match_weight,instruction,request.state.actor)).fetchone()
+            updated_by=%s,auto_scan_enabled=%s,daily_attempt_limit=%s WHERE id=1
+            RETURNING enabled,minimum_match_weight,instruction,updated_at,auto_scan_enabled,daily_attempt_limit""",
+            (data.enabled,data.minimum_match_weight,instruction,data.minimum_match_weight,instruction,request.state.actor,
+             data.auto_scan_enabled,data.daily_attempt_limit)).fetchone()
         audit(conn,request.state.actor,"update","tender_ai_policy",1,
-              {"enabled":data.enabled,"minimum_match_weight":data.minimum_match_weight})
+              {"enabled":data.enabled,"minimum_match_weight":data.minimum_match_weight,
+               "auto_scan_enabled":data.auto_scan_enabled,"daily_attempt_limit":data.daily_attempt_limit})
         return row
 
 class TenderAIBatch(BaseModel):
